@@ -19,17 +19,20 @@ public sealed class GetOperationalDashboardUseCase
         _salesClient = salesClient;
         _db = db;
     }
-    public async Task<DashboardSummaryResponse> ExecuteAsync(long currentUserId, CancellationToken ct)
+
+    public Task<DashboardSummaryResponse> ExecuteAsync(long currentUserId, CancellationToken ct)
     {
-        // Use Bahrain calendar day boundaries (UTC+3) — NOT DateTime.UtcNow.Date which would
-        // cut off at 21:00 Bahrain time (UTC midnight).
+        return ExecuteAsync(currentUserId, false, ct);
+    }
+
+    public async Task<DashboardSummaryResponse> ExecuteAsync(long currentUserId, bool isAdmin, CancellationToken ct)
+    {
+        // Use Bahrain calendar day boundaries (UTC+3)
         var todayBahrainStartUtc = BahrainTime.ToUtc(BahrainTime.Today);
         var countsTask = _salesClient.GetOperationalStatusCountsAsync(ct);
         var assignmentsTask = _db.OperationalAssignments
             .AsNoTracking()
-            .Where(a => (a.AssignedToUserId == currentUserId && a.Status == "Assigned") || 
-                        ((a.CompletedByUserId == currentUserId || a.AssignedToUserId == currentUserId) && a.Status == "Completed" && a.CompletedAt >= todayBahrainStartUtc) ||
-                        a.Status == "Assigned")
+            .Where(a => a.Status == "Assigned" || (a.Status == "Completed" && a.CompletedAt >= todayBahrainStartUtc))
             .ToListAsync(ct);
 
         await Task.WhenAll(countsTask, assignmentsTask);
@@ -40,24 +43,34 @@ public sealed class GetOperationalDashboardUseCase
         var totalActiveAssignments = assignments.Count(a => a.Status == "Assigned");
         var myActiveAssignments = assignments.Where(a => a.Status == "Assigned" && a.AssignedToUserId == currentUserId).ToList();
 
-        var myVisaActive = myActiveAssignments.Count(a => a.EntityType.ToUpper().Contains("VISA"));
-        var myVfsActive = myActiveAssignments.Count(a => a.EntityType.ToUpper().Contains("VFS"));
-        var myHolidayActive = myActiveAssignments.Count(a => a.EntityType.ToUpper().Contains("HOLIDAY"));
+        var visaActive = isAdmin
+            ? assignments.Count(a => a.Status == "Assigned" && a.EntityType.ToUpper().Contains("VISA"))
+            : myActiveAssignments.Count(a => a.EntityType.ToUpper().Contains("VISA"));
 
-        var completedTodayCount = assignments.Count(a => a.Status == "Completed" && a.CompletedAt >= todayBahrainStartUtc);
+        var vfsActive = isAdmin
+            ? assignments.Count(a => a.Status == "Assigned" && a.EntityType.ToUpper().Contains("VFS"))
+            : myActiveAssignments.Count(a => a.EntityType.ToUpper().Contains("VFS"));
+
+        var holidayActive = isAdmin
+            ? assignments.Count(a => a.Status == "Assigned" && a.EntityType.ToUpper().Contains("HOLIDAY"))
+            : myActiveAssignments.Count(a => a.EntityType.ToUpper().Contains("HOLIDAY"));
+
+        var completedTodayCount = isAdmin
+            ? assignments.Count(a => a.Status == "Completed" && a.CompletedAt >= todayBahrainStartUtc)
+            : assignments.Count(a => a.Status == "Completed" && (a.CompletedByUserId == currentUserId || a.AssignedToUserId == currentUserId) && a.CompletedAt >= todayBahrainStartUtc);
 
         var totalPendingFromSales = counts.PendingVisasCount + counts.PendingVfsCount + counts.PendingHolidaysCount;
         var unassignedCount = Math.Max(0, totalPendingFromSales - totalActiveAssignments);
 
         return new DashboardSummaryResponse(
             PendingVisasCount: counts.PendingVisasCount,
-            UnderReviewVisasCount: myVisaActive,
+            UnderReviewVisasCount: visaActive,
             PendingVfsCount: counts.PendingVfsCount,
-            ProcessingVfsCount: myVfsActive,
+            ProcessingVfsCount: vfsActive,
             PendingHolidaysCount: counts.PendingHolidaysCount,
-            ProcessingHolidaysCount: myHolidayActive,
+            ProcessingHolidaysCount: holidayActive,
             PendingUnassignedCount: unassignedCount,
-            MyOperationsCount: myActiveAssignments.Count,
+            MyOperationsCount: isAdmin ? totalActiveAssignments : myActiveAssignments.Count,
             CompletedTodayCount: completedTodayCount
         );
     }

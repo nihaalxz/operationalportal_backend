@@ -263,6 +263,20 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         return response.IsSuccessStatusCode;
     }
 
+    public async Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default)
+    {
+        AddCorrelationIdHeader();
+        var url = $"api/internal/operations/sales-visa/applications/{id}/operator-complete";
+        var response = await _client.PostAsJsonAsync(url, new { processedBy }, ct);
+        if (response.IsSuccessStatusCode)
+        {
+            return new OperatorCompleteVisaWorkResult(true, (int)response.StatusCode, null);
+        }
+
+        var message = await ReadErrorMessageAsync(response, ct);
+        return new OperatorCompleteVisaWorkResult(false, (int)response.StatusCode, message ?? $"Sales service returned {(int)response.StatusCode}");
+    }
+
     public async Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct)
     {
         AddCorrelationIdHeader();
@@ -421,12 +435,78 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         }
     }
 
-    public async Task<bool> CloseVisaOperationAsync(long id, CancellationToken ct = default)
+    private async Task<bool> CloseBookingOperationAsync(string serviceType, long id, CancellationToken ct)
     {
         AddCorrelationIdHeader();
-        var url = $"api/internal/operations/bookings/visa/{id}/operation-closed";
+        var url = $"api/internal/operations/bookings/{serviceType}/{id}/operation-closed";
         var response = await _client.PostAsJsonAsync(url, new { operationClosed = true }, ct);
         return response.IsSuccessStatusCode;
+    }
+
+    public Task<bool> CloseVisaOperationAsync(long id, CancellationToken ct = default)
+        => CloseBookingOperationAsync("visa", id, ct);
+
+    public Task<bool> CloseVfsOperationAsync(long id, CancellationToken ct = default)
+        => CloseBookingOperationAsync("vfs", id, ct);
+
+    public Task<bool> CloseHolidayOperationAsync(long id, CancellationToken ct = default)
+        => CloseBookingOperationAsync("holiday", id, ct);
+
+    public async Task<DealCancelExecutionResult> ExecuteDealCancelAsync(string serviceType, long id, long processedByUserId, string? reason, decimal additionalDeduction = 0m, CancellationToken ct = default)
+    {
+        AddCorrelationIdHeader();
+        var normType = serviceType.Trim().ToLowerInvariant() switch
+        {
+            "visa" or "visas" => "visa",
+            "vfs" => "vfs",
+            "holiday" or "holidays" => "holiday",
+            _ => serviceType.Trim().ToLowerInvariant()
+        };
+
+        var url = $"api/internal/operations/bookings/{normType}/{id}/deal-cancel";
+        var response = await _client.PostAsJsonAsync(url, new { processedByUserId, reason, additionalDeduction }, ct);
+        if (response.IsSuccessStatusCode)
+        {
+            decimal approvedSupplierCost = 0m;
+            decimal recreditedAmount = 0m;
+            decimal appliedAdditionalDeduction = 0m;
+            try
+            {
+                var okObj = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(cancellationToken: ct);
+                if (okObj.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    if (okObj.TryGetProperty("approvedSupplierCost", out var supProp) && supProp.TryGetDecimal(out var supVal))
+                        approvedSupplierCost = supVal;
+                    if (okObj.TryGetProperty("recreditedAmount", out var recProp) && recProp.TryGetDecimal(out var recVal))
+                        recreditedAmount = recVal;
+                    if (okObj.TryGetProperty("additionalDeduction", out var dedProp) && dedProp.TryGetDecimal(out var dedVal))
+                        appliedAdditionalDeduction = dedVal;
+                }
+            }
+            catch { }
+
+            return new DealCancelExecutionResult(true, (int)response.StatusCode, null, approvedSupplierCost, recreditedAmount, appliedAdditionalDeduction);
+        }
+
+        var message = await ReadErrorMessageAsync(response, ct);
+        return new DealCancelExecutionResult(false, (int)response.StatusCode, message ?? $"Sales service returned {(int)response.StatusCode}");
+    }
+
+    private static async Task<string?> ReadErrorMessageAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var errObj = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(cancellationToken: ct);
+            if (errObj.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                if (errObj.TryGetProperty("message", out var msgProp)) return msgProp.GetString();
+                if (errObj.TryGetProperty("detail", out var detProp)) return detProp.GetString();
+                if (errObj.TryGetProperty("title", out var titleProp)) return titleProp.GetString();
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     public async Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct)

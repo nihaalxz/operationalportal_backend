@@ -40,7 +40,8 @@ public sealed record GovtFeeDetailResponse(
     string? PaymentProof,
     DateTime? CreatedAt,
     long? SupplierId = null,
-    string? SupplierName = null
+    string? SupplierName = null,
+    long? AccountsPaymentId = null
 );
 
 public sealed record VisaApplicationDetailResponse

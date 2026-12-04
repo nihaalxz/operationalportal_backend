@@ -25,6 +25,7 @@ public sealed class AssignmentsController : ControllerBase
     }
 
     [HttpPost("claim")]
+    [Authorize(Policy = "CanModifyOperations")]
     [ProducesResponseType(typeof(OperationalAssignmentResponse), 200)]
     [ProducesResponseType(409)]
     [ProducesResponseType(400)]
@@ -57,10 +58,37 @@ public sealed class AssignmentsController : ControllerBase
 
     [HttpGet("completed")]
     [ProducesResponseType(typeof(IReadOnlyList<OperationalAssignmentResponse>), 200)]
-    public async Task<IActionResult> GetCompleted(CancellationToken ct)
+    public async Task<IActionResult> GetCompleted([FromQuery] long? operatorId, CancellationToken ct)
     {
         var userId = GetCurrentUserId();
-        var result = await _assignmentService.GetCompletedAssignmentsAsync(userId, ct);
+        var isAdmin = IsAdminOrAccounts();
+        var targetUserId = isAdmin ? operatorId : userId;
+        var result = await _assignmentService.GetCompletedAssignmentsAsync(targetUserId, isAdmin, ct);
+        return Ok(result);
+    }
+
+    [HttpGet("operators-overview")]
+    [ProducesResponseType(typeof(IReadOnlyList<OperatorWorkloadOverviewResponse>), 200)]
+    public async Task<IActionResult> GetOperatorsOverview(CancellationToken ct)
+    {
+        var result = await _assignmentService.GetOperatorsWorkloadOverviewAsync(ct);
+        return Ok(result);
+    }
+
+    [HttpPost("admin-assign")]
+    [Authorize(Policy = "CanModifyOperations")]
+    [ProducesResponseType(typeof(OperationalAssignmentResponse), 200)]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(400)]
+    public async Task<IActionResult> AdminAssign([FromBody] AdminAssignRequest request, CancellationToken ct)
+    {
+        if (!IsAdminOrAccounts())
+        {
+            return StatusCode(403, new { message = "Only Administrators can assign operations directly." });
+        }
+
+        var userId = GetCurrentUserId();
+        var result = await _assignmentService.AdminAssignOperationAsync(request, userId, ct);
         return Ok(result);
     }
 
@@ -103,6 +131,7 @@ public sealed class AssignmentsController : ControllerBase
     }
 
     [HttpPost("{id:long}/release")]
+    [Authorize(Policy = "CanModifyOperations")]
     [ProducesResponseType(typeof(OperationalAssignmentResponse), 200)]
     [ProducesResponseType(403)]
     [ProducesResponseType(404)]
@@ -129,6 +158,7 @@ public sealed class AssignmentsController : ControllerBase
     }
 
     [HttpPost("{id:long}/reassign")]
+    [Authorize(Policy = "CanModifyOperations")]
     [ProducesResponseType(typeof(OperationalAssignmentResponse), 200)]
     [ProducesResponseType(403)]
     [ProducesResponseType(404)]

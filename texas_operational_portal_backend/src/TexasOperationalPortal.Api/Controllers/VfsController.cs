@@ -58,6 +58,7 @@ public sealed class VfsController : ControllerBase
     }
 
     [HttpPost("{id:long}/process")]
+    [Authorize(Policy = "CanModifyOperations")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> ProcessVfs([FromRoute] long id, CancellationToken ct)
     {
@@ -104,6 +105,7 @@ public sealed class VfsController : ControllerBase
     }
 
     [HttpPost("{id:long}/update")]
+    [Authorize(Policy = "CanModifyOperations")]
     public async Task<IActionResult> UpdateVfsSchedule([FromRoute] long id, [FromBody] Dictionary<string, string> body, CancellationToken ct)
     {
         if (!body.TryGetValue("appointment_date", out var appDateStr) || !System.DateTime.TryParse(appDateStr, out var appDate))
@@ -121,6 +123,7 @@ public sealed class VfsController : ControllerBase
     }
 
     [HttpPost("{id:long}/update-vfs-ref")]
+    [Authorize(Policy = "CanModifyOperations")]
     public async Task<IActionResult> UpdateVfsRef([FromRoute] long id, [FromBody] Dictionary<string, string> body, CancellationToken ct)
     {
         if (!body.TryGetValue("vfs_app_id", out var vfsAppId) || string.IsNullOrWhiteSpace(vfsAppId))
@@ -131,6 +134,7 @@ public sealed class VfsController : ControllerBase
     }
 
     [HttpPost("{id:long}/status")]
+    [Authorize(Policy = "CanModifyOperations")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> UpdateVfsStatus([FromRoute] long id, CancellationToken ct)
     {
@@ -184,5 +188,21 @@ public sealed class VfsController : ControllerBase
             FileName = file.FileName,
             ContentType = file.ContentType
         };
+    }
+
+    [HttpPost("{id:long}/close")]
+    [Authorize(Policy = "CanModifyOperations")]
+    public async Task<IActionResult> CloseVfs([FromRoute] long id, CancellationToken ct)
+    {
+        var success = await _salesClient.CloseVfsOperationAsync(id, ct);
+        if (!success) return StatusCode(500, "Failed to close VFS operation on sales service.");
+
+        try
+        {
+            await _assignmentService.CompleteOperationAsync("VFS", id, GetCurrentUserId(), ct);
+        }
+        catch { }
+
+        return Ok(new { message = "VFS operation closed successfully." });
     }
 }

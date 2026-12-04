@@ -34,6 +34,15 @@ public interface IAssignmentService
     Task<IReadOnlyList<OperationalAssignmentResponse>> GetCompletedAssignmentsAsync(
         long userId, CancellationToken ct);
 
+    Task<IReadOnlyList<OperationalAssignmentResponse>> GetCompletedAssignmentsAsync(
+        long? userId, bool isAdmin, CancellationToken ct);
+
+    Task<IReadOnlyList<OperatorWorkloadOverviewResponse>> GetOperatorsWorkloadOverviewAsync(
+        CancellationToken ct);
+
+    Task<OperationalAssignmentResponse> AdminAssignOperationAsync(
+        AdminAssignRequest request, long performedByUserId, CancellationToken ct);
+
     Task<IReadOnlyList<WorkloadLimitResponse>> GetWorkloadLimitsAsync(
         CancellationToken ct);
 

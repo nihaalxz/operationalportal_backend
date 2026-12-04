@@ -58,6 +58,7 @@ public sealed class HolidaysController : ControllerBase
     }
 
     [HttpPost("{id:long}/process")]
+    [Authorize(Policy = "CanModifyOperations")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> ProcessHoliday([FromRoute] long id, CancellationToken ct)
     {
@@ -101,6 +102,7 @@ public sealed class HolidaysController : ControllerBase
     }
 
     [HttpPost("{id:long}/status")]
+    [Authorize(Policy = "CanModifyOperations")]
     public async Task<IActionResult> UpdateHolidayStatus([FromRoute] long id, [FromBody] Dictionary<string, string> body, CancellationToken ct)
     {
         if (!body.TryGetValue("status", out var status) || string.IsNullOrWhiteSpace(status))
@@ -123,6 +125,7 @@ public sealed class HolidaysController : ControllerBase
     }
 
     [HttpPost("{id:long}/update-holiday-id")]
+    [Authorize(Policy = "CanModifyOperations")]
     public async Task<IActionResult> UpdateHolidayRef([FromRoute] long id, [FromBody] Dictionary<string, string> body, CancellationToken ct)
     {
         var success = await _salesClient.UpdateHolidayRefAsync(id, GetCurrentUserId(), ct);
@@ -130,6 +133,7 @@ public sealed class HolidaysController : ControllerBase
     }
 
     [HttpPost("{id:long}/documents")]
+    [Authorize(Policy = "CanModifyOperations")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> UploadHolidayDocs([FromRoute] long id, CancellationToken ct)
     {
@@ -189,5 +193,21 @@ public sealed class HolidaysController : ControllerBase
             FileName = file.FileName,
             ContentType = file.ContentType
         };
+    }
+
+    [HttpPost("{id:long}/close")]
+    [Authorize(Policy = "CanModifyOperations")]
+    public async Task<IActionResult> CloseHoliday([FromRoute] long id, CancellationToken ct)
+    {
+        var success = await _salesClient.CloseHolidayOperationAsync(id, ct);
+        if (!success) return StatusCode(500, "Failed to close holiday package operation on sales service.");
+
+        try
+        {
+            await _assignmentService.CompleteOperationAsync("Holiday", id, GetCurrentUserId(), ct);
+        }
+        catch { }
+
+        return Ok(new { message = "Holiday operation closed successfully." });
     }
 }

@@ -4,6 +4,8 @@ namespace TexasOperationalPortal.Contracts.Bookings;
 
 public sealed record HolidayPackageSummaryResponse
 {
+    public bool OperationClosed { get; init; }
+    public bool IsDealClosed { get; init; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public string? HeadName { get; init; }
@@ -19,6 +21,8 @@ public sealed record HolidayPackageSummaryResponse
 
 public sealed record HolidayPackageDetailResponse
 {
+    public bool OperationClosed { get; init; }
+    public bool IsDealClosed { get; init; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long CreatedBy { get; init; }

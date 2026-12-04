@@ -4,5 +4,6 @@ public enum UserType
 {
     Admin,
     Operations,
-    Accounts
+    Accounts,
+    Receptionist
 }

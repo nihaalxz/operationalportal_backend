@@ -18,6 +18,7 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
     public DbSet<OperationalAssignment> OperationalAssignments { get; set; } = null!;
     public DbSet<OperationalAssignmentHistory> OperationalAssignmentHistories { get; set; } = null!;
     public DbSet<WorkloadLimit> WorkloadLimits { get; set; } = null!;
+    public DbSet<DealCancellationRequest> DealCancellationRequests { get; set; } = null!;
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
@@ -117,6 +118,28 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.EntityType).IsRequired().HasMaxLength(50);
             entity.Property(e => e.MaxActiveLimit).HasDefaultValue(3);
+        });
+
+        modelBuilder.Entity<DealCancellationRequest>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ServiceType).IsRequired().HasMaxLength(30);
+            entity.Property(e => e.DocumentNumber).HasMaxLength(100);
+            entity.Property(e => e.ClientType).IsRequired().HasMaxLength(30);
+            entity.Property(e => e.RecipientName).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.PayableAmount).HasColumnType("decimal(19,3)");
+            entity.Property(e => e.ApprovedSupplierCost).HasColumnType("decimal(19,3)");
+            entity.Property(e => e.AdditionalDeduction).HasColumnType("decimal(19,3)");
+            entity.Property(e => e.RecreditAmount).HasColumnType("decimal(19,3)");
+            entity.Property(e => e.Reason).HasMaxLength(500);
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(30).HasDefaultValue("Pending");
+            entity.Property(e => e.RequestedByName).IsRequired().HasMaxLength(150);
+            entity.Property(e => e.ReviewedByName).HasMaxLength(150);
+            entity.Property(e => e.ReviewNote).HasMaxLength(500);
+
+            entity.HasIndex(e => new { e.ServiceType, e.EntityId })
+                  .IsUnique()
+                  .HasFilter("[Status] = 'Pending'");
         });
 
         base.OnModelCreating(modelBuilder);

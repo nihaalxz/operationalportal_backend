@@ -48,7 +48,7 @@ public sealed class StaffSyncUseCase
 
         if (!Enum.TryParse<UserType>(request.UserType, true, out var userType))
         {
-            throw new ArgumentException($"Invalid UserType: '{request.UserType}'. Allowed values are Admin, Accounts, Operations.");
+            throw new ArgumentException($"Invalid UserType: '{request.UserType}'. Allowed values are Admin, Accounts, Operations, Receptionist.");
         }
 
         var email = request.Email.Trim().ToLowerInvariant();

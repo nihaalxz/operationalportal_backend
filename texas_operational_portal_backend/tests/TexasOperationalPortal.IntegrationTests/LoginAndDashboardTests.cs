@@ -23,6 +23,7 @@ using Xunit;
 
 namespace TexasOperationalPortal.IntegrationTests;
 
+[Collection("OperationalApi")]
 public class LoginAndDashboardTests : IClassFixture<OperationalApiTestFactory>, IAsyncLifetime
 {
     private readonly OperationalApiTestFactory _factory;
@@ -306,5 +307,127 @@ public class LoginAndDashboardTests : IClassFixture<OperationalApiTestFactory>, 
 
         var response = await _client.SendAsync(syncReq);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ReceptionistLogin_CanReadQueues_And_IsForbiddenFromMutations()
+    {
+        var loginResponse = await _client.PostAsJsonAsync("/api/auth/login", new LoginRequest("receptionist@texasconnect.site", "Reception@123"));
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+
+        var authResult = await loginResponse.Content.ReadFromJsonAsync<LoginResponse>();
+        Assert.NotNull(authResult);
+        Assert.Equal("Receptionist", authResult.UserType);
+
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationsAsync(1, 10, null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PagedResponse<VisaApplicationSummaryResponse>.Create(new List<VisaApplicationSummaryResponse>(), 0, 1, 10));
+
+        _factory.SalesClientMock
+            .Setup(c => c.GetVfsAppointmentsAsync(1, 10, null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PagedResponse<VfsAppointmentSummaryResponse>.Create(new List<VfsAppointmentSummaryResponse>(), 0, 1, 10));
+
+        _factory.SalesClientMock
+            .Setup(c => c.GetHolidayPackagesAsync(1, 10, null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PagedResponse<HolidayPackageSummaryResponse>.Create(new List<HolidayPackageSummaryResponse>(), 0, 1, 10));
+
+        using var authClient = _factory.CreateClient();
+        authClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authResult.AccessToken);
+
+        // Read-only GET endpoints succeed
+        Assert.Equal(HttpStatusCode.OK, (await authClient.GetAsync("/api/visas?page=1&pageSize=10")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await authClient.GetAsync("/api/vfs-appointments?page=1&pageSize=10")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await authClient.GetAsync("/api/holiday-packages?page=1&pageSize=10")).StatusCode);
+
+        // Mutating endpoints return 403 Forbidden
+        var claimRes = await authClient.PostAsJsonAsync("/api/assignments/claim", new { entityType = "Visa", entityId = 1 });
+        Assert.Equal(HttpStatusCode.Forbidden, claimRes.StatusCode);
+
+        var govRefRes = await authClient.PostAsJsonAsync("/api/visas/1/update-gov-ref", new { gov_application_no = "TEST123" });
+        Assert.Equal(HttpStatusCode.Forbidden, govRefRes.StatusCode);
+
+        var closeRes = await authClient.PostAsync("/api/visas/1/close", null);
+        Assert.Equal(HttpStatusCode.Forbidden, closeRes.StatusCode);
+
+        var vfsUpdateRes = await authClient.PostAsJsonAsync("/api/vfs-appointments/1/update-vfs-ref", new { vfs_app_id = "VFS123" });
+        Assert.Equal(HttpStatusCode.Forbidden, vfsUpdateRes.StatusCode);
+
+        var holidayStatusRes = await authClient.PostAsJsonAsync("/api/holiday-packages/1/status", new { status = "completed" });
+        Assert.Equal(HttpStatusCode.Forbidden, holidayStatusRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task VisaWorkflow_ReceptionistOnlyDecides_AfterOperatorWorkComplete()
+    {
+        await _factory.InitializeDatabaseAsync();
+        _factory.SalesClientMock.Reset();
+
+        // Prepare Operations and Admin users + tokens
+        var opLogin = await _client.PostAsJsonAsync("/api/auth/login", new LoginRequest("admin@texasconnect.site", "Admin@123"));
+        opLogin.EnsureSuccessStatusCode();
+        var adminAuth = await opLogin.Content.ReadFromJsonAsync<LoginResponse>();
+
+        var recLogin = await _client.PostAsJsonAsync("/api/auth/login", new LoginRequest("receptionist@texasconnect.site", "Reception@123"));
+        recLogin.EnsureSuccessStatusCode();
+        var recAuth = await recLogin.Content.ReadFromJsonAsync<LoginResponse>();
+
+        using var adminClient = _factory.CreateClient();
+        adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminAuth!.AccessToken);
+
+        using var recClient = _factory.CreateClient();
+        recClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", recAuth!.AccessToken);
+
+        _factory.SalesClientMock
+            .Setup(c => c.CompleteOperatorVisaWorkAsync(55, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Application.Common.Interfaces.OperatorCompleteVisaWorkResult(true, 200, null));
+
+        // 1. Operations/Admin can mark Operator Work Complete
+        var opCompleteRes = await adminClient.PostAsync("/api/visas/55/operator-complete", null);
+        Assert.Equal(HttpStatusCode.OK, opCompleteRes.StatusCode);
+
+        // 2. Receptionist CANNOT mark Operator Work Complete
+        var recCompleteRes = await recClient.PostAsync("/api/visas/55/operator-complete", null);
+        Assert.Equal(HttpStatusCode.Forbidden, recCompleteRes.StatusCode);
+
+        // 3. Admin/Operator CANNOT Approve or Reject Visa (strictly Receptionist only)
+        using var adminApproveContent = new MultipartFormDataContent();
+        adminApproveContent.Add(new StringContent("note"), "desc_note");
+        var adminApproveRes = await adminClient.PostAsync("/api/visas/55/approve", adminApproveContent);
+        Assert.Equal(HttpStatusCode.Forbidden, adminApproveRes.StatusCode);
+
+        // 4. Receptionist gets 400 if status is still under review
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationDetailsAsync(55, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Contracts.Bookings.VisaApplicationDetailResponse
+            {
+                Id = 55,
+                ClientType = "customer",
+                ProcessingStatus = "under review",
+                PaymentStatus = "success"
+            });
+
+        using var earlyApprove = new MultipartFormDataContent();
+        earlyApprove.Add(new StringContent("early"), "desc_note");
+        var earlyRes = await recClient.PostAsync("/api/visas/55/approve", earlyApprove);
+        Assert.Equal(HttpStatusCode.BadRequest, earlyRes.StatusCode);
+
+        // 5. Once status is Operator Work Complete, Receptionist CAN Approve
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationDetailsAsync(55, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Contracts.Bookings.VisaApplicationDetailResponse
+            {
+                Id = 55,
+                ClientType = "customer",
+                ProcessingStatus = "Operator Work Complete",
+                PaymentStatus = "success"
+            });
+        _factory.SalesClientMock
+            .Setup(c => c.ApproveVisaAsync(55, It.IsAny<Application.Common.Interfaces.FileStreamInput?>(), "Approved by reception", It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        using var validApprove = new MultipartFormDataContent();
+        validApprove.Add(new StringContent("Approved by reception"), "desc_note");
+        var recApproveRes = await recClient.PostAsync("/api/visas/55/approve", validApprove);
+        Assert.Equal(HttpStatusCode.OK, recApproveRes.StatusCode);
     }
 }

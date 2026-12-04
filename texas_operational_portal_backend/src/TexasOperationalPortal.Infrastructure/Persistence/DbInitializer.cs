@@ -29,6 +29,23 @@ public static class DbInitializer
                 context.Users.Add(admin);
                 await context.SaveChangesAsync(default);
             }
+
+            var hasDevReceptionist = await context.Users.AnyAsync(u => u.Email == "receptionist@texasconnect.site");
+            if (!hasDevReceptionist)
+            {
+                var receptionist = new OperationalUser
+                {
+                    Name = "Receptionist",
+                    Email = "receptionist@texasconnect.site",
+                    PasswordHash = BCrypt.Net.BCrypt.HashPassword("Reception@123"),
+                    UserType = UserType.Receptionist,
+                    IsActive = true,
+                    PermissionsJson = "[\"visas\", \"vfs\", \"holidays\"]"
+                };
+
+                context.Users.Add(receptionist);
+                await context.SaveChangesAsync(default);
+            }
         }
 
         try
@@ -48,6 +65,46 @@ public static class DbInitializer
                             [UpdatedByUserId] bigint NULL,
                             CONSTRAINT [PK_WorkloadLimits] PRIMARY KEY ([Id])
                         );
+                    END
+
+                    IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'DealCancellationRequests')
+                    BEGIN
+                        CREATE TABLE [DealCancellationRequests] (
+                            [Id] bigint IDENTITY(1,1) NOT NULL,
+                            [ServiceType] nvarchar(30) NOT NULL,
+                            [EntityId] bigint NOT NULL,
+                            [DocumentNumber] nvarchar(100) NULL,
+                            [ClientType] nvarchar(30) NOT NULL,
+                            [HeadId] bigint NULL,
+                            [AgentId] bigint NULL,
+                            [RecipientName] nvarchar(200) NOT NULL,
+                            [PayableAmount] decimal(19,3) NOT NULL,
+                            [ApprovedSupplierCost] decimal(19,3) NOT NULL DEFAULT 0,
+                            [AdditionalDeduction] decimal(19,3) NOT NULL DEFAULT 0,
+                            [RecreditAmount] decimal(19,3) NOT NULL DEFAULT 0,
+                            [Reason] nvarchar(500) NULL,
+                            [Status] nvarchar(30) NOT NULL DEFAULT 'Pending',
+                            [RequestedByUserId] bigint NOT NULL,
+                            [RequestedByName] nvarchar(150) NOT NULL,
+                            [RequestedAt] datetime2 NOT NULL DEFAULT GETUTCDATE(),
+                            [ReviewedByUserId] bigint NULL,
+                            [ReviewedByName] nvarchar(150) NULL,
+                            [ReviewedAt] datetime2 NULL,
+                            [ReviewNote] nvarchar(500) NULL,
+                            CONSTRAINT [PK_DealCancellationRequests] PRIMARY KEY ([Id])
+                        );
+                        CREATE UNIQUE INDEX [IX_DealCancellationRequests_ServiceType_EntityId]
+                            ON [DealCancellationRequests] ([ServiceType], [EntityId])
+                            WHERE [Status] = 'Pending';
+                    END
+                    ELSE
+                    BEGIN
+                        IF COL_LENGTH('DealCancellationRequests', 'ApprovedSupplierCost') IS NULL
+                            ALTER TABLE [DealCancellationRequests] ADD [ApprovedSupplierCost] decimal(19,3) NOT NULL DEFAULT 0;
+                        IF COL_LENGTH('DealCancellationRequests', 'AdditionalDeduction') IS NULL
+                            ALTER TABLE [DealCancellationRequests] ADD [AdditionalDeduction] decimal(19,3) NOT NULL DEFAULT 0;
+                        IF COL_LENGTH('DealCancellationRequests', 'RecreditAmount') IS NULL
+                            ALTER TABLE [DealCancellationRequests] ADD [RecreditAmount] decimal(19,3) NOT NULL DEFAULT 0;
                     END
                 ");
             }
@@ -90,6 +147,36 @@ public static class DbInitializer
                 };
                 
                 context.Users.Add(admin);
+                await context.SaveChangesAsync(default);
+            }
+        }
+
+        // Optional production bootstrap flow for Receptionist
+        var receptionistEmail = Environment.GetEnvironmentVariable("RECEPTIONIST_BOOTSTRAP_EMAIL");
+        var receptionistPassword = Environment.GetEnvironmentVariable("RECEPTIONIST_BOOTSTRAP_PASSWORD");
+
+        if (!string.IsNullOrWhiteSpace(receptionistEmail) && !string.IsNullOrWhiteSpace(receptionistPassword))
+        {
+            if (receptionistPassword.Length < 8)
+            {
+                throw new InvalidOperationException("CRITICAL: Receptionist bootstrap password must be at least 8 characters long.");
+            }
+
+            var normalizedRecEmail = receptionistEmail.Trim().ToLowerInvariant();
+            var hasReceptionist = await context.Users.AnyAsync(u => u.Email == normalizedRecEmail);
+            if (!hasReceptionist)
+            {
+                var receptionist = new OperationalUser
+                {
+                    Name = "Receptionist",
+                    Email = normalizedRecEmail,
+                    PasswordHash = BCrypt.Net.BCrypt.HashPassword(receptionistPassword),
+                    UserType = UserType.Receptionist,
+                    IsActive = true,
+                    PermissionsJson = "[\"visas\", \"vfs\", \"holidays\"]"
+                };
+
+                context.Users.Add(receptionist);
                 await context.SaveChangesAsync(default);
             }
         }

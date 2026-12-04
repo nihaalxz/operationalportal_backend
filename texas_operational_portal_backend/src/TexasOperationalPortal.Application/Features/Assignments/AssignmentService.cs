@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using TexasOperationalPortal.Application.Common.Exceptions;
 using TexasOperationalPortal.Application.Common.Interfaces;
 using TexasOperationalPortal.Contracts.Assignments;
+using TexasOperationalPortal.Domain.Common;
 using TexasOperationalPortal.Domain.Entities;
 
 namespace TexasOperationalPortal.Application.Features.Assignments;
@@ -448,9 +449,22 @@ public sealed class AssignmentService : IAssignmentService
 
     public async Task<IReadOnlyList<OperationalAssignmentResponse>> GetCompletedAssignmentsAsync(long userId, CancellationToken ct)
     {
-        var assignments = await _db.OperationalAssignments
+        return await GetCompletedAssignmentsAsync(userId, false, ct);
+    }
+
+    public async Task<IReadOnlyList<OperationalAssignmentResponse>> GetCompletedAssignmentsAsync(long? userId, bool isAdmin, CancellationToken ct)
+    {
+        var query = _db.OperationalAssignments
             .AsNoTracking()
-            .Where(a => a.Status == "Completed" && (a.CompletedByUserId == userId || a.AssignedToUserId == userId))
+            .Where(a => a.Status == "Completed");
+
+        if (!isAdmin || (userId.HasValue && userId.Value > 0))
+        {
+            var targetId = userId ?? 0;
+            query = query.Where(a => a.CompletedByUserId == targetId || a.AssignedToUserId == targetId);
+        }
+
+        var assignments = await query
             .OrderByDescending(a => a.CompletedAt)
             .Select(a => new OperationalAssignmentResponse(
                 a.Id,
@@ -472,6 +486,149 @@ public sealed class AssignmentService : IAssignmentService
             .ToListAsync(ct);
 
         return assignments;
+    }
+
+    public async Task<IReadOnlyList<OperatorWorkloadOverviewResponse>> GetOperatorsWorkloadOverviewAsync(CancellationToken ct)
+    {
+        var users = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.IsActive && (u.UserType == UserType.Operations || u.UserType == UserType.Admin))
+            .OrderBy(u => u.Name)
+            .ToListAsync(ct);
+
+        var activeAssignments = await _db.OperationalAssignments
+            .AsNoTracking()
+            .Where(a => a.Status == "Assigned")
+            .Select(a => new { a.Id, a.EntityType, a.EntityId, a.EntityDocumentNumber, a.AssignedToUserId, a.AssignedAt, a.Remarks })
+            .ToListAsync(ct);
+
+        var todayBahrainStartUtc = BahrainTime.ToUtc(BahrainTime.Today);
+        var completedToday = await _db.OperationalAssignments
+            .AsNoTracking()
+            .Where(a => a.Status == "Completed" && a.CompletedAt >= todayBahrainStartUtc)
+            .Select(a => new { a.CompletedByUserId, a.AssignedToUserId })
+            .ToListAsync(ct);
+
+        var limits = await GetWorkloadLimitsAsync(ct);
+
+        var result = new List<OperatorWorkloadOverviewResponse>();
+
+        foreach (var u in users)
+        {
+            var userActive = activeAssignments.Where(a => a.AssignedToUserId == u.Id).ToList();
+            var visaActive = userActive.Count(a => a.EntityType.Contains("VISA", StringComparison.OrdinalIgnoreCase));
+            var vfsActive = userActive.Count(a => a.EntityType.Contains("VFS", StringComparison.OrdinalIgnoreCase));
+            var holidayActive = userActive.Count(a => a.EntityType.Contains("HOLIDAY", StringComparison.OrdinalIgnoreCase));
+
+            var visaLimit = limits.FirstOrDefault(l => l.EntityType.Equals("VISA", StringComparison.OrdinalIgnoreCase) && (l.UserId == u.Id || l.UserId == null))?.MaxActiveLimit ?? 3;
+            var vfsLimit = limits.FirstOrDefault(l => l.EntityType.Equals("VFS", StringComparison.OrdinalIgnoreCase) && (l.UserId == u.Id || l.UserId == null))?.MaxActiveLimit ?? 3;
+            var holidayLimit = limits.FirstOrDefault(l => l.EntityType.Equals("HOLIDAY", StringComparison.OrdinalIgnoreCase) && (l.UserId == u.Id || l.UserId == null))?.MaxActiveLimit ?? 3;
+
+            var userCompletedToday = completedToday.Count(c => c.CompletedByUserId == u.Id || c.AssignedToUserId == u.Id);
+
+            var activeItems = userActive.Select(a => new OperatorActiveItemResponse(
+                a.Id,
+                a.EntityType,
+                a.EntityId,
+                a.EntityDocumentNumber,
+                a.AssignedAt,
+                a.Remarks
+            )).ToList();
+
+            result.Add(new OperatorWorkloadOverviewResponse(
+                u.Id,
+                u.Name,
+                u.Email,
+                u.UserType.ToString(),
+                u.IsActive,
+                visaActive,
+                visaLimit,
+                vfsActive,
+                vfsLimit,
+                holidayActive,
+                holidayLimit,
+                userCompletedToday,
+                activeItems
+            ));
+        }
+
+        return result;
+    }
+
+    public async Task<OperationalAssignmentResponse> AdminAssignOperationAsync(
+        AdminAssignRequest request, long performedByUserId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.EntityType))
+            throw new ArgumentException("EntityType is required.", nameof(request));
+        if (request.EntityId < 0)
+            throw new ArgumentException("Valid EntityId is required.", nameof(request));
+
+        var targetUser = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == request.TargetUserId, ct);
+        if (targetUser == null || !targetUser.IsActive)
+            throw new KeyNotFoundException($"Target operator with ID {request.TargetUserId} not found or inactive.");
+
+        var performer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == performedByUserId, ct);
+        var performerName = performer?.Name ?? "Admin";
+        var entityTypeUpper = request.EntityType.Trim().ToUpperInvariant();
+
+        var existingActive = await _db.OperationalAssignments
+            .FirstOrDefaultAsync(a => a.EntityId == request.EntityId &&
+                (a.EntityType.ToUpper() == entityTypeUpper || a.EntityType == request.EntityType) &&
+                a.Status == "Assigned", ct);
+
+        if (existingActive != null)
+        {
+            var oldUserId = existingActive.AssignedToUserId;
+            existingActive.AssignedToUserId = targetUser.Id;
+            existingActive.LastModifiedByUserId = performedByUserId;
+            existingActive.LastModifiedAt = DateTime.UtcNow;
+            existingActive.Remarks = request.Remarks ?? $"Assigned by Admin ({performerName}) to {targetUser.Name}.";
+
+            var history = new OperationalAssignmentHistory
+            {
+                AssignmentId = existingActive.Id,
+                Action = "ReassignedByAdmin",
+                PerformedByUserId = performedByUserId,
+                PerformedAt = DateTime.UtcNow,
+                OldAssignedUserId = oldUserId,
+                NewAssignedUserId = targetUser.Id,
+                Reason = request.Remarks ?? $"Direct administrative assignment to {targetUser.Name}."
+            };
+            _db.OperationalAssignmentHistories.Add(history);
+            await _db.SaveChangesAsync(ct);
+            await InvalidateCacheAsync(oldUserId, targetUser.Id, performedByUserId);
+            return MapToResponse(existingActive, targetUser.Name, null, performerName);
+        }
+
+        var assignment = new OperationalAssignment
+        {
+            EntityType = request.EntityType,
+            EntityId = request.EntityId,
+            EntityDocumentNumber = request.EntityDocumentNumber,
+            AssignedToUserId = targetUser.Id,
+            AssignedAt = DateTime.UtcNow,
+            Status = "Assigned",
+            LastModifiedByUserId = performedByUserId,
+            LastModifiedAt = DateTime.UtcNow,
+            Remarks = request.Remarks ?? $"Assigned by Admin ({performerName})."
+        };
+
+        var newHistory = new OperationalAssignmentHistory
+        {
+            Assignment = assignment,
+            Action = "AssignedByAdmin",
+            PerformedByUserId = performedByUserId,
+            PerformedAt = DateTime.UtcNow,
+            OldAssignedUserId = null,
+            NewAssignedUserId = targetUser.Id,
+            Reason = request.Remarks ?? $"Direct administrative assignment to {targetUser.Name}."
+        };
+
+        _db.OperationalAssignments.Add(assignment);
+        _db.OperationalAssignmentHistories.Add(newHistory);
+        await _db.SaveChangesAsync(ct);
+        await InvalidateCacheAsync(targetUser.Id, performedByUserId);
+        return MapToResponse(assignment, targetUser.Name, null, performerName);
     }
 
     public async Task<IReadOnlyList<WorkloadLimitResponse>> GetWorkloadLimitsAsync(CancellationToken ct)

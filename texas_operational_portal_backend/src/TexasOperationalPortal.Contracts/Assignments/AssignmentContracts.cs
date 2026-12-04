@@ -54,3 +54,36 @@ public sealed record MyAssignmentsSummaryResponse(
     int TotalActiveCount,
     System.Collections.Generic.IReadOnlyList<OperationalAssignmentResponse> Assignments
 );
+
+public sealed record AdminAssignRequest(
+    string EntityType,
+    long EntityId,
+    string? EntityDocumentNumber,
+    long TargetUserId,
+    string? Remarks
+);
+
+public sealed record OperatorActiveItemResponse(
+    long AssignmentId,
+    string EntityType,
+    long EntityId,
+    string? EntityDocumentNumber,
+    DateTime AssignedAt,
+    string? Remarks
+);
+
+public sealed record OperatorWorkloadOverviewResponse(
+    long UserId,
+    string Name,
+    string Email,
+    string UserType,
+    bool IsActive,
+    int VisaActive,
+    int VisaLimit,
+    int VfsActive,
+    int VfsLimit,
+    int HolidayActive,
+    int HolidayLimit,
+    int CompletedTodayCount,
+    System.Collections.Generic.IReadOnlyList<OperatorActiveItemResponse> ActiveItems
+);

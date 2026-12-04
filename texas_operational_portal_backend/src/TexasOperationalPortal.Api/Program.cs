@@ -145,21 +145,30 @@ builder.Services.AddAuthentication(options =>
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("OperationalPortalAccess", policy =>
+        policy.RequireRole("Admin", "Operations", "Accounts", "Receptionist"));
+
+    options.AddPolicy("CanModifyOperations", policy =>
         policy.RequireRole("Admin", "Operations", "Accounts"));
+
+    options.AddPolicy("CanDecideVisa", policy =>
+        policy.RequireRole("Receptionist"));
 
     options.AddPolicy("CanViewVisas", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.IsInRole("Admin") ||
+            ctx.User.IsInRole("Receptionist") ||
             ctx.User.HasClaim(c => c.Type == "permission" && c.Value == "visas")));
 
     options.AddPolicy("CanViewVfs", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.IsInRole("Admin") ||
+            ctx.User.IsInRole("Receptionist") ||
             ctx.User.HasClaim(c => c.Type == "permission" && c.Value == "vfs")));
 
     options.AddPolicy("CanViewHolidays", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.IsInRole("Admin") ||
+            ctx.User.IsInRole("Receptionist") ||
             ctx.User.HasClaim(c => c.Type == "permission" && c.Value == "holidays")));
 
     options.AddPolicy("CanManageUsers", policy =>
@@ -178,19 +187,29 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
 
-    // Migrate and seed database
+if (!app.Environment.IsEnvironment("Test"))
+{
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<OperationalDbContext>();
     try
     {
-        await db.Database.EnsureCreatedAsync();
+        if (db.Database.IsRelational())
+        {
+            await db.Database.MigrateAsync();
+        }
+        else
+        {
+            await db.Database.EnsureCreatedAsync();
+        }
     }
-    catch
+    catch (Exception ex)
     {
-        // fallback
+        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+        logger.LogError(ex, "An error occurred while applying EF Core migrations to OperationalDbContext.");
     }
-    await DbInitializer.SeedAsync(db, true);
+    await DbInitializer.SeedAsync(db, app.Environment.IsDevelopment());
 }
 
 app.UseExceptionHandler();

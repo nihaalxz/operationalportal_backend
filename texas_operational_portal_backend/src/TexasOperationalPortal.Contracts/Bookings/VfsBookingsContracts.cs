@@ -4,6 +4,8 @@ namespace TexasOperationalPortal.Contracts.Bookings;
 
 public sealed record VfsAppointmentSummaryResponse
 {
+    public bool OperationClosed { get; init; }
+    public bool IsDealClosed { get; init; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public string? HeadName { get; init; }
@@ -20,6 +22,8 @@ public sealed record VfsAppointmentSummaryResponse
 
 public sealed record VfsAppointmentDetailResponse
 {
+    public bool OperationClosed { get; init; }
+    public bool IsDealClosed { get; init; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long CreatedBy { get; init; }

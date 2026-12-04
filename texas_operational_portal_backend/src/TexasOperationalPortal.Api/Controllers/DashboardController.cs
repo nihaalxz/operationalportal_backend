@@ -26,7 +26,11 @@ public sealed class DashboardController : ControllerBase
     public async Task<IActionResult> GetSummary(CancellationToken ct)
     {
         var userId = GetCurrentUserId();
-        var result = await _getDashboardUseCase.ExecuteAsync(userId, ct);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        var isAdmin = string.Equals(role, "Admin", System.StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(role, "Accounts", System.StringComparison.OrdinalIgnoreCase);
+
+        var result = await _getDashboardUseCase.ExecuteAsync(userId, isAdmin, ct);
         return Ok(result);
     }
 

@@ -13,6 +13,7 @@ public interface IOperationalDbContext
     DbSet<OperationalAssignment> OperationalAssignments { get; }
     DbSet<OperationalAssignmentHistory> OperationalAssignmentHistories { get; }
     DbSet<WorkloadLimit> WorkloadLimits { get; }
+    DbSet<DealCancellationRequest> DealCancellationRequests { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }
