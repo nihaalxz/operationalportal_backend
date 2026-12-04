@@ -87,12 +87,16 @@ public sealed class DealCancellationsController : ControllerBase
             string.Equals(booking.ProcessingStatus, "pending", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "under review", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "under_review", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "document update requested", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "document_update_requested", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "documents resubmitted", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "documents_resubmitted", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase);
 
         if (!isCancellableStatus)
         {
-            return BadRequest(new { message = $"Deal cancellation is only allowed while processing status is pending, under review, or operator work complete (current: {booking.ProcessingStatus})." });
+            return BadRequest(new { message = $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, or operator work complete (current: {booking.ProcessingStatus})." });
         }
 
         var payStatus = (booking.PaymentStatus ?? string.Empty).Trim().ToLowerInvariant();

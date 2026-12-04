@@ -357,4 +357,45 @@ public class DealCancellationsTests : IClassFixture<OperationalApiTestFactory>, 
         Assert.Equal(3m, approved.AdditionalDeduction);
         Assert.Equal(42m, approved.RecreditAmount);
     }
+
+    [Fact]
+    public async Task DocumentUpdateRequestedVisa_CanRequestAndApproveDealCancel()
+    {
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationDetailsAsync(1550, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new VisaApplicationDetailResponse
+            {
+                Id = 1550,
+                DocumentNumber = "TXSVISA-1550",
+                ClientType = "customer",
+                HeadId = 15,
+                HeadName = "Mahes Kt",
+                ProcessingStatus = "document_update_requested",
+                PaymentStatus = "success",
+                PayableAmount = 80m,
+                OperationClosed = false
+            });
+
+        _factory.SalesClientMock
+            .Setup(c => c.ExecuteDealCancelAsync("Visa", 1550, It.IsAny<long>(), It.IsAny<string?>(), 0m, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DealCancelExecutionResult(true, 200, null, 0m, 80m, 0m));
+
+        var opToken = await LoginAndGetTokenAsync("op.dealcancel@texasconnect.site", "Operator@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opToken);
+
+        var createRes = await _client.PostAsJsonAsync("/api/deal-cancellations", new CreateDealCancellationRequest("Visa", 1550, "Customer cancelled while docs pending"));
+        Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
+        var created = await createRes.Content.ReadFromJsonAsync<DealCancellationResponse>();
+        Assert.NotNull(created);
+        Assert.Equal("Pending", created!.Status);
+        Assert.Equal(80m, created.RecreditAmount);
+
+        var adminToken = await LoginAndGetTokenAsync("admin@texasconnect.site", "Admin@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        var approveRes = await _client.PostAsJsonAsync($"/api/deal-cancellations/{created.Id}/approve", new ReviewDealCancellationRequest("Approved"));
+        Assert.Equal(HttpStatusCode.OK, approveRes.StatusCode);
+        var approved = await approveRes.Content.ReadFromJsonAsync<DealCancellationResponse>();
+        Assert.Equal("Approved", approved!.Status);
+    }
 }
