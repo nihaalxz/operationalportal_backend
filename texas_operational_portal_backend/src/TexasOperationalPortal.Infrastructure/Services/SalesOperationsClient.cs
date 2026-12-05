@@ -238,6 +238,14 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         return response.IsSuccessStatusCode;
     }
 
+    public async Task<bool> MarkVisaRejectPendingAsync(long id, string note, long processedBy, CancellationToken ct)
+    {
+        AddCorrelationIdHeader();
+        var url = $"api/internal/operations/sales-visa/applications/{id}/reject-pending";
+        var response = await _client.PostAsJsonAsync(url, new { descNote = note, processedBy }, ct);
+        return response.IsSuccessStatusCode;
+    }
+
     public async Task<bool> RejectVisaAsync(long id, FileStreamInput? rejectionDoc, string note, string? refundNote, decimal rejectionFee, decimal? payableAmount, long processedBy, CancellationToken ct)
     {
         AddCorrelationIdHeader();

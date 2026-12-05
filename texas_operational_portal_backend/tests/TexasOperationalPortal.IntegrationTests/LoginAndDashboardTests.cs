@@ -429,5 +429,13 @@ public class LoginAndDashboardTests : IClassFixture<OperationalApiTestFactory>, 
         validApprove.Add(new StringContent("Approved by reception"), "desc_note");
         var recApproveRes = await recClient.PostAsync("/api/visas/55/approve", validApprove);
         Assert.Equal(HttpStatusCode.OK, recApproveRes.StatusCode);
+
+        // 6. Receptionist Reject puts booking in Reject Pending (reason only)
+        _factory.SalesClientMock
+            .Setup(c => c.MarkVisaRejectPendingAsync(55, "Embassy refused", It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        var recRejectRes = await recClient.PostAsJsonAsync("/api/visas/55/reject", new { desc_note = "Embassy refused" });
+        Assert.Equal(HttpStatusCode.OK, recRejectRes.StatusCode);
     }
 }

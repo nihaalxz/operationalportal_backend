@@ -196,42 +196,28 @@ public sealed class VisasController : ControllerBase
         return StatusCode(500, "Failed to approve visa on sales service.");
     }
 
+    public record RejectVisaPendingBody(string? desc_note, string? descNote);
+
     [HttpPost("{id:long}/reject")]
     [Authorize(Policy = "CanDecideVisa")]
-    [Consumes("multipart/form-data")]
     public async Task<IActionResult> RejectVisa(
         [FromRoute] long id,
-        [FromForm] IFormFile? rejection_document,
-        [FromForm] IFormFile? rejectionDocument,
-        [FromForm] string? desc_note,
-        [FromForm] string? descNote,
-        [FromForm] string? refund_note,
-        [FromForm] string? refundNote,
-        [FromForm] decimal? rejection_fee,
-        [FromForm] decimal? rejectionFee,
-        [FromForm] decimal? payable_amount,
-        [FromForm] decimal? payableAmount,
+        [FromBody] RejectVisaPendingBody? body,
         CancellationToken ct)
     {
         var details = await _getDetailsUseCase.ExecuteAsync(id, ct);
         if (details == null) return NotFound("Visa application not found.");
 
         var normStatus = (details.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "operator work complete" && normStatus != "rejected")
+        if (normStatus != "operator work complete" && normStatus != "reject pending" && normStatus != "rejected")
         {
             return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete (current status: {details.ProcessingStatus})." });
         }
 
-        var finalPayableAmount = payable_amount ?? payableAmount;
-        var finalRejectionFee = rejectionFee ?? rejection_fee ?? 0m;
-        var fileToMap = rejection_document ?? rejectionDocument;
-        var doc = fileToMap != null ? MapFile(fileToMap) : null;
-        var rawNote = !string.IsNullOrWhiteSpace(desc_note) ? desc_note : descNote;
-        var note = !string.IsNullOrWhiteSpace(rawNote) ? rawNote : "Rejected by Receptionist";
-        var finalRefundNote = !string.IsNullOrWhiteSpace(refund_note) ? refund_note : refundNote;
+        var rawNote = !string.IsNullOrWhiteSpace(body?.desc_note) ? body.desc_note : body?.descNote;
+        var note = !string.IsNullOrWhiteSpace(rawNote) ? rawNote.Trim() : "Rejected by Receptionist";
 
-        var success = await _salesClient.RejectVisaAsync(
-            id, doc, note, finalRefundNote, finalRejectionFee, finalPayableAmount, GetCurrentUserId(), ct);
+        var success = await _salesClient.MarkVisaRejectPendingAsync(id, note, GetCurrentUserId(), ct);
 
         if (success)
         {
@@ -240,9 +226,9 @@ public sealed class VisasController : ControllerBase
                 await _assignmentService.CompleteOperationAsync("Visa", id, GetCurrentUserId(), ct);
             }
             catch { }
-            return Ok();
+            return Ok(new { message = "Visa marked Reject Pending. Accounts Portal will finalize settlement and rejection letter." });
         }
-        return StatusCode(500, "Failed to reject visa on sales service.");
+        return StatusCode(500, "Failed to mark visa Reject Pending on sales service.");
     }
 
     public record RequestDocUpdateBody(string? request_note, string? requestNote);
