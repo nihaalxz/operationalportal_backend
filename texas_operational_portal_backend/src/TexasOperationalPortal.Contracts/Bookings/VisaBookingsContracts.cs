@@ -51,6 +51,7 @@ public sealed record VisaApplicationDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long UserId { get; init; }
+    public string? SalesmanName { get; init; }
     public int CountryId { get; init; }
     public string? CountryName { get; init; }
     public int VisaPackId { get; init; }

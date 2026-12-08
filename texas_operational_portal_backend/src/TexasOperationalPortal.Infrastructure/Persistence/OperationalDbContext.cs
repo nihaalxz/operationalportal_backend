@@ -127,6 +127,7 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
             entity.Property(e => e.DocumentNumber).HasMaxLength(100);
             entity.Property(e => e.ClientType).IsRequired().HasMaxLength(30);
             entity.Property(e => e.RecipientName).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.SalesmanName).HasMaxLength(150);
             entity.Property(e => e.PayableAmount).HasColumnType("decimal(19,3)");
             entity.Property(e => e.ApprovedSupplierCost).HasColumnType("decimal(19,3)");
             entity.Property(e => e.AdditionalDeduction).HasColumnType("decimal(19,3)");

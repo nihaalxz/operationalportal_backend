@@ -42,6 +42,11 @@ public sealed class DealCancellationRequest
     public string RecipientName { get; set; } = null!;
 
     /// <summary>
+    /// Display name of the Salesman who created the booking.
+    /// </summary>
+    public string? SalesmanName { get; set; }
+
+    /// <summary>
     /// Payable sale amount on the booking.
     /// </summary>
     public decimal PayableAmount { get; set; }

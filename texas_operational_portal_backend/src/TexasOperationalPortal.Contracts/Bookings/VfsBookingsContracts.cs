@@ -27,6 +27,7 @@ public sealed record VfsAppointmentDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long CreatedBy { get; init; }
+    public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string? ClientType { get; init; }

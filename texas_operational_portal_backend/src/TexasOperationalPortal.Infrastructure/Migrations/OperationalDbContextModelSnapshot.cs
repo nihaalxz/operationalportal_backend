@@ -125,6 +125,10 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
                     b.Property<long?>("ReviewedByUserId")
                         .HasColumnType("bigint");
 
+                    b.Property<string>("SalesmanName")
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
                     b.Property<string>("ServiceType")
                         .IsRequired()
                         .HasMaxLength(30)

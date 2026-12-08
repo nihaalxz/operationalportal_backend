@@ -74,6 +74,8 @@ public class DealCancellationsTests : IClassFixture<OperationalApiTestFactory>, 
             {
                 Id = 21,
                 DocumentNumber = "TXSVISA-0021",
+                UserId = 1,
+                SalesmanName = "Faisal Salesman",
                 ClientType = "customer",
                 HeadId = 10,
                 HeadName = "Ali Customer",
@@ -97,6 +99,7 @@ public class DealCancellationsTests : IClassFixture<OperationalApiTestFactory>, 
         Assert.NotNull(created);
         Assert.Equal("Pending", created!.Status);
         Assert.Equal(125.500m, created.PayableAmount);
+        Assert.Equal("Faisal Salesman", created.SalesmanName);
 
         // 2. Duplicate Pending must fail with 409
         var dupRes = await _client.PostAsJsonAsync("/api/deal-cancellations", new CreateDealCancellationRequest("Visa", 21, "Again"));
@@ -118,6 +121,7 @@ public class DealCancellationsTests : IClassFixture<OperationalApiTestFactory>, 
         Assert.NotNull(list);
         Assert.Equal(1, list!.Summary.PendingCount);
         Assert.Equal(125.500m, list.Summary.PendingTotalAmount);
+        Assert.Contains(list.Items, i => i.Id == created.Id && i.SalesmanName == "Faisal Salesman");
 
         var approveRes = await _client.PostAsJsonAsync($"/api/deal-cancellations/{created.Id}/approve", new ReviewDealCancellationRequest("Approved by admin"));
         Assert.Equal(HttpStatusCode.OK, approveRes.StatusCode);
@@ -397,5 +401,111 @@ public class DealCancellationsTests : IClassFixture<OperationalApiTestFactory>, 
         Assert.Equal(HttpStatusCode.OK, approveRes.StatusCode);
         var approved = await approveRes.Content.ReadFromJsonAsync<DealCancellationResponse>();
         Assert.Equal("Approved", approved!.Status);
+    }
+
+    [Fact]
+    public async Task ApprovedVisa_CanRequestAndApproveDealCancel()
+    {
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationDetailsAsync(701, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new VisaApplicationDetailResponse
+            {
+                Id = 701,
+                DocumentNumber = "TXSVISA-0701",
+                ClientType = "customer",
+                HeadId = 15,
+                HeadName = "Mahes Kt",
+                ProcessingStatus = "approved",
+                PaymentStatus = "success",
+                PayableAmount = 95m,
+                OperationClosed = false,
+                GovtFees = new()
+                {
+                    new GovtFeeDetailResponse(1, 15m, "INITIAL PAYMENT", "REF-701", "verified", null, DateTime.UtcNow, 1, "Govt", 201)
+                }
+            });
+
+        _factory.SalesClientMock
+            .Setup(c => c.ExecuteDealCancelAsync("Visa", 701, It.IsAny<long>(), It.IsAny<string?>(), 0m, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DealCancelExecutionResult(true, 200, null, 15m, 80m, 0m));
+
+        var opToken = await LoginAndGetTokenAsync("op.dealcancel@texasconnect.site", "Operator@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opToken);
+
+        var createRes = await _client.PostAsJsonAsync("/api/deal-cancellations", new CreateDealCancellationRequest("Visa", 701, "Customer cancelled after approval"));
+        Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
+        var created = await createRes.Content.ReadFromJsonAsync<DealCancellationResponse>();
+        Assert.NotNull(created);
+        Assert.Equal("Pending", created!.Status);
+        Assert.Equal(15m, created.ApprovedSupplierCost);
+        Assert.Equal(80m, created.RecreditAmount);
+
+        var adminToken = await LoginAndGetTokenAsync("admin@texasconnect.site", "Admin@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        var approveRes = await _client.PostAsJsonAsync($"/api/deal-cancellations/{created.Id}/approve", new ReviewDealCancellationRequest("Approved after visa issuance"));
+        Assert.Equal(HttpStatusCode.OK, approveRes.StatusCode);
+        var approved = await approveRes.Content.ReadFromJsonAsync<DealCancellationResponse>();
+        Assert.Equal("Approved", approved!.Status);
+        Assert.Equal(80m, approved.RecreditAmount);
+    }
+
+    [Fact]
+    public async Task GetList_BackfillsMissingSalesmanName_AndSupportsSearchBySalesmanName()
+    {
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OperationalDbContext>();
+            db.DealCancellationRequests.Add(new DealCancellationRequest
+            {
+                ServiceType = "Visa",
+                EntityId = 801,
+                DocumentNumber = "TXSVISA-0801",
+                ClientType = "customer",
+                HeadId = 15,
+                RecipientName = "Legacy Client",
+                SalesmanName = null,
+                PayableAmount = 60m,
+                ApprovedSupplierCost = 0m,
+                RecreditAmount = 60m,
+                Reason = "Legacy row without salesman name",
+                Status = "Approved",
+                RequestedByUserId = 1,
+                RequestedByName = "Operator One",
+                RequestedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationDetailsAsync(801, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new VisaApplicationDetailResponse
+            {
+                Id = 801,
+                DocumentNumber = "TXSVISA-0801",
+                UserId = 9,
+                SalesmanName = "Rashed Salesman",
+                ClientType = "customer",
+                HeadId = 15,
+                HeadName = "Legacy Client",
+                ProcessingStatus = "deal cancelled",
+                PaymentStatus = "success",
+                PayableAmount = 60m
+            });
+
+        var adminToken = await LoginAndGetTokenAsync("admin@texasconnect.site", "Admin@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        var listRes = await _client.GetAsync("/api/deal-cancellations?status=All");
+        Assert.Equal(HttpStatusCode.OK, listRes.StatusCode);
+        var list = await listRes.Content.ReadFromJsonAsync<DealCancellationListResponse>();
+        Assert.NotNull(list);
+        Assert.Contains(list!.Items, i => i.EntityId == 801 && i.SalesmanName == "Rashed Salesman");
+
+        var searchRes = await _client.GetAsync("/api/deal-cancellations?status=All&search=Rashed");
+        Assert.Equal(HttpStatusCode.OK, searchRes.StatusCode);
+        var searched = await searchRes.Content.ReadFromJsonAsync<DealCancellationListResponse>();
+        Assert.NotNull(searched);
+        Assert.Single(searched!.Items, i => i.EntityId == 801 && i.SalesmanName == "Rashed Salesman");
     }
 }

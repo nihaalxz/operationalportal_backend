@@ -35,7 +35,8 @@ public sealed record DealCancellationResponse(
     long? ReviewedByUserId,
     string? ReviewedByName,
     DateTime? ReviewedAt,
-    string? ReviewNote
+    string? ReviewNote,
+    string? SalesmanName = null
 );
 
 public sealed record DealCancellationSummaryCounts(

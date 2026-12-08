@@ -78,6 +78,7 @@ public static class DbInitializer
                             [HeadId] bigint NULL,
                             [AgentId] bigint NULL,
                             [RecipientName] nvarchar(200) NOT NULL,
+                            [SalesmanName] nvarchar(150) NULL,
                             [PayableAmount] decimal(19,3) NOT NULL,
                             [ApprovedSupplierCost] decimal(19,3) NOT NULL DEFAULT 0,
                             [AdditionalDeduction] decimal(19,3) NOT NULL DEFAULT 0,
@@ -105,6 +106,8 @@ public static class DbInitializer
                             ALTER TABLE [DealCancellationRequests] ADD [AdditionalDeduction] decimal(19,3) NOT NULL DEFAULT 0;
                         IF COL_LENGTH('DealCancellationRequests', 'RecreditAmount') IS NULL
                             ALTER TABLE [DealCancellationRequests] ADD [RecreditAmount] decimal(19,3) NOT NULL DEFAULT 0;
+                        IF COL_LENGTH('DealCancellationRequests', 'SalesmanName') IS NULL
+                            ALTER TABLE [DealCancellationRequests] ADD [SalesmanName] nvarchar(150) NULL;
                     END
                 ");
             }

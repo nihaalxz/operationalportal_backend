@@ -92,11 +92,12 @@ public sealed class DealCancellationsController : ControllerBase
             string.Equals(booking.ProcessingStatus, "documents resubmitted", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "documents_resubmitted", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(booking.ProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase);
+            string.Equals(booking.ProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "approved", StringComparison.OrdinalIgnoreCase);
 
         if (!isCancellableStatus)
         {
-            return BadRequest(new { message = $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, or operator work complete (current: {booking.ProcessingStatus})." });
+            return BadRequest(new { message = $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, operator work complete, or approved (current: {booking.ProcessingStatus})." });
         }
 
         var payStatus = (booking.PaymentStatus ?? string.Empty).Trim().ToLowerInvariant();
@@ -132,6 +133,7 @@ public sealed class DealCancellationsController : ControllerBase
             HeadId = isAgent ? null : booking.HeadId,
             AgentId = isAgent ? booking.AgentId : null,
             RecipientName = booking.RecipientName,
+            SalesmanName = string.IsNullOrWhiteSpace(booking.SalesmanName) ? null : booking.SalesmanName.Trim(),
             PayableAmount = booking.PayableAmount,
             ApprovedSupplierCost = booking.ApprovedSupplierCost,
             RecreditAmount = estimatedRecredit,
@@ -176,6 +178,11 @@ public sealed class DealCancellationsController : ControllerBase
             .Where(r => r.ServiceType == canonicalType && r.EntityId == entityId)
             .OrderByDescending(r => r.Id)
             .FirstOrDefaultAsync(ct);
+
+        if (latest != null && string.IsNullOrWhiteSpace(latest.SalesmanName))
+        {
+            await PopulateMissingSalesmanNamesAsync(new List<DealCancellationRequest> { latest }, ct);
+        }
 
         return Ok(new { request = latest is null ? null : MapToResponse(latest) });
     }
@@ -234,6 +241,7 @@ public sealed class DealCancellationsController : ControllerBase
             query = query.Where(r =>
                 (r.DocumentNumber != null && r.DocumentNumber.ToLower().Contains(term)) ||
                 r.RecipientName.ToLower().Contains(term) ||
+                (r.SalesmanName != null && r.SalesmanName.ToLower().Contains(term)) ||
                 r.RequestedByName.ToLower().Contains(term) ||
                 (r.Reason != null && r.Reason.ToLower().Contains(term)));
         }
@@ -245,6 +253,8 @@ public sealed class DealCancellationsController : ControllerBase
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(ct);
+
+        await PopulateMissingSalesmanNamesAsync(items, ct);
 
         var response = new DealCancellationListResponse(
             Items: items.Select(MapToResponse).ToList(),
@@ -404,6 +414,7 @@ public sealed class DealCancellationsController : ControllerBase
         long? HeadId,
         long? AgentId,
         string RecipientName,
+        string? SalesmanName,
         decimal PayableAmount,
         decimal ApprovedSupplierCost,
         string? ProcessingStatus,
@@ -432,6 +443,7 @@ public sealed class DealCancellationsController : ControllerBase
         long? agentId,
         string? headName,
         string? agentName,
+        string? salesmanName,
         decimal payableAmount,
         string? processingStatus,
         string? paymentStatus,
@@ -447,6 +459,7 @@ public sealed class DealCancellationsController : ControllerBase
             headId,
             agentId,
             recipient,
+            string.IsNullOrWhiteSpace(salesmanName) ? null : salesmanName.Trim(),
             payableAmount,
             ComputeApprovedSupplierCost(govtFees),
             processingStatus,
@@ -457,19 +470,88 @@ public sealed class DealCancellationsController : ControllerBase
     private async Task<BookingDealSnapshot?> LoadVisaSnapshotAsync(long id, CancellationToken ct)
     {
         var d = await _salesClient.GetVisaApplicationDetailsAsync(id, ct);
-        return d == null ? null : BuildSnapshot(id, d.DocumentNumber, d.ClientType, d.HeadId, d.AgentId, d.HeadName, d.Agent, d.PayableAmount, d.ProcessingStatus, d.PaymentStatus, d.OperationClosed, d.GovtFees);
+        return d == null ? null : BuildSnapshot(id, d.DocumentNumber, d.ClientType, d.HeadId, d.AgentId, d.HeadName, d.Agent, d.SalesmanName, d.PayableAmount, d.ProcessingStatus, d.PaymentStatus, d.OperationClosed, d.GovtFees);
     }
 
     private async Task<BookingDealSnapshot?> LoadVfsSnapshotAsync(long id, CancellationToken ct)
     {
         var d = await _salesClient.GetVfsAppointmentDetailsAsync(id, ct);
-        return d == null ? null : BuildSnapshot(id, d.DocumentNumber, d.ClientType, d.HeadId, d.AgentId, d.HeadName, d.Agent, d.PayableAmount, d.ProcessingStatus, d.PaymentStatus, d.OperationClosed, d.GovtFees);
+        return d == null ? null : BuildSnapshot(id, d.DocumentNumber, d.ClientType, d.HeadId, d.AgentId, d.HeadName, d.Agent, d.SalesmanName, d.PayableAmount, d.ProcessingStatus, d.PaymentStatus, d.OperationClosed, d.GovtFees);
     }
 
     private async Task<BookingDealSnapshot?> LoadHolidaySnapshotAsync(long id, CancellationToken ct)
     {
         var d = await _salesClient.GetHolidayPackageDetailsAsync(id, ct);
-        return d == null ? null : BuildSnapshot(id, d.DocumentNumber, d.ClientType, d.HeadId, d.AgentId, d.HeadName, d.Agent, d.PayableAmount, d.ProcessingStatus, d.PaymentStatus, d.OperationClosed, d.GovtFees);
+        return d == null ? null : BuildSnapshot(id, d.DocumentNumber, d.ClientType, d.HeadId, d.AgentId, d.HeadName, d.Agent, d.SalesmanName, d.PayableAmount, d.ProcessingStatus, d.PaymentStatus, d.OperationClosed, d.GovtFees);
+    }
+
+    private async Task PopulateMissingSalesmanNamesAsync(List<DealCancellationRequest> items, CancellationToken ct)
+    {
+        var missing = items.Where(r => string.IsNullOrWhiteSpace(r.SalesmanName)).ToList();
+        if (missing.Count == 0) return;
+
+        var keys = missing
+            .Select(r => (r.ServiceType, r.EntityId))
+            .Distinct()
+            .ToList();
+
+        var resolvedPairs = await Task.WhenAll(keys.Select(async k =>
+        {
+            try
+            {
+                BookingDealSnapshot? snap = k.ServiceType switch
+                {
+                    "Visa" => await LoadVisaSnapshotAsync(k.EntityId, ct),
+                    "VFS" => await LoadVfsSnapshotAsync(k.EntityId, ct),
+                    "Holiday" => await LoadHolidaySnapshotAsync(k.EntityId, ct),
+                    _ => null
+                };
+                return (k, Name: snap?.SalesmanName);
+            }
+            catch
+            {
+                return (k, Name: (string?)null);
+            }
+        }));
+
+        var nameMap = resolvedPairs
+            .Where(x => !string.IsNullOrWhiteSpace(x.Name))
+            .ToDictionary(x => x.k, x => x.Name!);
+
+        if (nameMap.Count == 0) return;
+
+        var updatedIds = new Dictionary<long, string>();
+        foreach (var item in missing)
+        {
+            if (nameMap.TryGetValue((item.ServiceType, item.EntityId), out var salesmanName))
+            {
+                item.SalesmanName = salesmanName;
+                updatedIds[item.Id] = salesmanName;
+            }
+        }
+
+        if (updatedIds.Count > 0)
+        {
+            try
+            {
+                var ids = updatedIds.Keys.ToList();
+                var tracked = await _db.DealCancellationRequests
+                    .Where(r => ids.Contains(r.Id))
+                    .ToListAsync(ct);
+                foreach (var entity in tracked)
+                {
+                    if (updatedIds.TryGetValue(entity.Id, out var name) && string.IsNullOrWhiteSpace(entity.SalesmanName))
+                    {
+                        entity.SalesmanName = name;
+                    }
+                }
+                await _db.SaveChangesAsync(ct);
+            }
+            catch
+            {
+                // Non-fatal: already populated on response items
+            }
+        }
     }
 
     private static string? NormalizeServiceType(string? serviceType)
@@ -531,6 +613,7 @@ public sealed class DealCancellationsController : ControllerBase
         ReviewedByUserId: r.ReviewedByUserId,
         ReviewedByName: r.ReviewedByName,
         ReviewedAt: r.ReviewedAt,
-        ReviewNote: r.ReviewNote
+        ReviewNote: r.ReviewNote,
+        SalesmanName: r.SalesmanName
     );
 }
