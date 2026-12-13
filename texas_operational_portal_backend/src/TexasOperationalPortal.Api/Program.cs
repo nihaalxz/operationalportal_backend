@@ -28,6 +28,9 @@ builder.Services.AddOptions<TexasOperationalPortal.Application.Common.Options.St
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+builder.Services.AddOptions<TexasOperationalPortal.Application.Common.Options.AccountsPortalOptions>()
+    .Bind(builder.Configuration.GetSection(TexasOperationalPortal.Application.Common.Options.AccountsPortalOptions.SectionName));
+
 // Add layers
 builder.Services.AddMemoryCache();
 builder.Services.AddApplication();

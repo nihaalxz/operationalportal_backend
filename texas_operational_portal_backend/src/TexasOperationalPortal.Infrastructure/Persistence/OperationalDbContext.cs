@@ -19,6 +19,7 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
     public DbSet<OperationalAssignmentHistory> OperationalAssignmentHistories { get; set; } = null!;
     public DbSet<WorkloadLimit> WorkloadLimits { get; set; } = null!;
     public DbSet<DealCancellationRequest> DealCancellationRequests { get; set; } = null!;
+    public DbSet<UserEmailAccount> UserEmailAccounts { get; set; } = null!;
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
@@ -141,6 +142,24 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
             entity.HasIndex(e => new { e.ServiceType, e.EntityId })
                   .IsUnique()
                   .HasFilter("[Status] = 'Pending'");
+        });
+
+        modelBuilder.Entity<UserEmailAccount>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Provider).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.Preset).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.EmailAddress).IsRequired().HasMaxLength(255);
+            entity.Property(e => e.DisplayName).HasMaxLength(255);
+            entity.Property(e => e.ImapHost).HasMaxLength(255);
+            entity.Property(e => e.SmtpHost).HasMaxLength(255);
+
+            entity.HasIndex(e => new { e.UserId, e.EmailAddress }).IsUnique();
+
+            entity.HasOne(e => e.User)
+                  .WithMany()
+                  .HasForeignKey(e => e.UserId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
 
         base.OnModelCreating(modelBuilder);

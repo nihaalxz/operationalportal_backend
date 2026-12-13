@@ -14,6 +14,7 @@ public interface IOperationalDbContext
     DbSet<OperationalAssignmentHistory> OperationalAssignmentHistories { get; }
     DbSet<WorkloadLimit> WorkloadLimits { get; }
     DbSet<DealCancellationRequest> DealCancellationRequests { get; }
+    DbSet<UserEmailAccount> UserEmailAccounts { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }

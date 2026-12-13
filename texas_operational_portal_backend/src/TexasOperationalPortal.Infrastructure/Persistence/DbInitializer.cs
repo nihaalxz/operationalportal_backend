@@ -109,6 +109,36 @@ public static class DbInitializer
                         IF COL_LENGTH('DealCancellationRequests', 'SalesmanName') IS NULL
                             ALTER TABLE [DealCancellationRequests] ADD [SalesmanName] nvarchar(150) NULL;
                     END
+
+                    IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'UserEmailAccounts')
+                    BEGIN
+                        CREATE TABLE [UserEmailAccounts] (
+                            [Id] bigint IDENTITY(1,1) NOT NULL,
+                            [UserId] bigint NOT NULL,
+                            [Provider] nvarchar(32) NOT NULL,
+                            [Preset] nvarchar(32) NOT NULL,
+                            [EmailAddress] nvarchar(255) NOT NULL,
+                            [DisplayName] nvarchar(255) NULL,
+                            [EncryptedAccessToken] nvarchar(max) NULL,
+                            [EncryptedRefreshToken] nvarchar(max) NULL,
+                            [TokenExpiresAtUtc] datetime2 NULL,
+                            [ImapHost] nvarchar(255) NULL,
+                            [ImapPort] int NULL,
+                            [ImapUseSsl] bit NOT NULL,
+                            [SmtpHost] nvarchar(255) NULL,
+                            [SmtpPort] int NULL,
+                            [SmtpUseSsl] bit NOT NULL,
+                            [EncryptedPassword] nvarchar(max) NULL,
+                            [IsDefault] bit NOT NULL,
+                            [IsActive] bit NOT NULL,
+                            [CreatedAt] datetime2 NOT NULL,
+                            [UpdatedAt] datetime2 NOT NULL,
+                            CONSTRAINT [PK_UserEmailAccounts] PRIMARY KEY ([Id]),
+                            CONSTRAINT [FK_UserEmailAccounts_Users_UserId] FOREIGN KEY ([UserId]) REFERENCES [Users] ([Id]) ON DELETE CASCADE
+                        );
+                        CREATE UNIQUE INDEX [IX_UserEmailAccounts_UserId_EmailAddress]
+                            ON [UserEmailAccounts] ([UserId], [EmailAddress]);
+                    END
                 ");
             }
         }

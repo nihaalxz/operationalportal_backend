@@ -24,15 +24,18 @@ public sealed class AuthController : ControllerBase
     private readonly LoginUseCase _loginUseCase;
     private readonly RefreshTokenUseCase _refreshTokenUseCase;
     private readonly IOperationalDbContext _db;
+    private readonly IAccountsPortalClient? _accountsPortalClient;
 
     public AuthController(
         LoginUseCase loginUseCase,
         RefreshTokenUseCase refreshTokenUseCase,
-        IOperationalDbContext db)
+        IOperationalDbContext db,
+        IAccountsPortalClient? accountsPortalClient = null)
     {
         _loginUseCase = loginUseCase;
         _refreshTokenUseCase = refreshTokenUseCase;
         _db = db;
+        _accountsPortalClient = accountsPortalClient;
     }
 
     [HttpPost("login")]
@@ -243,6 +246,39 @@ public sealed class AuthController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
         return Ok(new { Message = "Password reset successfully." });
+    }
+
+    [HttpGet("profile/salary-wallet")]
+    [Authorize]
+    [Microsoft.AspNetCore.RateLimiting.DisableRateLimiting]
+    [ProducesResponseType(typeof(StaffSalaryWalletResponse), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> GetProfileSalaryWallet(
+        [FromQuery] int? month = null,
+        [FromQuery] int? year = null,
+        [FromQuery] string? type = null,
+        CancellationToken ct = default)
+    {
+        var subClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? User.FindFirst("sub")?.Value;
+        if (!long.TryParse(subClaim, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        if (_accountsPortalClient == null)
+        {
+            return Ok(new StaffSalaryWalletResponse(false, null, new System.Collections.Generic.List<StaffSalaryWalletTransactionResponse>()));
+        }
+
+        var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+        if (user == null || !user.IsActive)
+        {
+            return Unauthorized();
+        }
+
+        var result = await _accountsPortalClient.GetStaffSalaryWalletAsync(userId, user.Email, month, year, type, ct);
+        return Ok(result ?? new StaffSalaryWalletResponse(false, null, new System.Collections.Generic.List<StaffSalaryWalletTransactionResponse>()));
     }
 
     private void SetRefreshTokenCookie(string token)
