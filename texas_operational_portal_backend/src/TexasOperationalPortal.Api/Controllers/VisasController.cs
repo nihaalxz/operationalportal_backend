@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasOperationalPortal.Application.Common.Interfaces;
+using TexasOperationalPortal.Application.Features.ViewHistory;
 using TexasOperationalPortal.Application.Features.Visas;
 using TexasOperationalPortal.Contracts.Common;
 using TexasOperationalPortal.Contracts.Bookings;
@@ -21,17 +22,20 @@ public sealed class VisasController : ControllerBase
     private readonly GetVisaDetailsUseCase _getDetailsUseCase;
     private readonly ISalesOperationsClient _salesClient;
     private readonly TexasOperationalPortal.Application.Features.Assignments.IAssignmentService _assignmentService;
+    private readonly IViewHistoryService _viewHistoryService;
 
     public VisasController(
         GetVisaQueueUseCase getQueueUseCase,
         GetVisaDetailsUseCase getDetailsUseCase,
         ISalesOperationsClient salesClient,
-        TexasOperationalPortal.Application.Features.Assignments.IAssignmentService assignmentService)
+        TexasOperationalPortal.Application.Features.Assignments.IAssignmentService assignmentService,
+        IViewHistoryService viewHistoryService)
     {
         _getQueueUseCase = getQueueUseCase;
         _getDetailsUseCase = getDetailsUseCase;
         _salesClient = salesClient;
         _assignmentService = assignmentService;
+        _viewHistoryService = viewHistoryService;
     }
 
     [HttpGet]
@@ -177,9 +181,9 @@ public sealed class VisasController : ControllerBase
         if (details == null) return NotFound("Visa application not found.");
 
         var normStatus = (details.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "operator work complete" && normStatus != "approved")
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "approved")
         {
-            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete (current status: {details.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete or while Govt Portal Processing (current status: {details.ProcessingStatus})." });
         }
 
         // Visa document upload is handled in the Accounts Portal
@@ -196,6 +200,66 @@ public sealed class VisasController : ControllerBase
         return StatusCode(500, "Failed to approve visa on sales service.");
     }
 
+    [HttpPost("{id:long}/govt-portal-processing")]
+    [Authorize(Policy = "CanDecideVisa")]
+    public async Task<IActionResult> MarkGovtPortalProcessing([FromRoute] long id, CancellationToken ct)
+    {
+        var details = await _getDetailsUseCase.ExecuteAsync(id, ct);
+        if (details == null) return NotFound("Visa application not found.");
+
+        var normStatus = (details.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing")
+        {
+            return BadRequest(new { message = $"Visa can only be moved to Govt Portal Processing after Operator Work Complete (current status: {details.ProcessingStatus})." });
+        }
+
+        var userId = GetCurrentUserId();
+        var isFirstTransition = normStatus == "operator work complete";
+
+        if (isFirstTransition)
+        {
+            var result = await _salesClient.MarkVisaGovtPortalProcessingAsync(id, userId, ct);
+            if (!result.Success)
+            {
+                return StatusCode(result.StatusCode > 0 ? result.StatusCode : 500, new
+                {
+                    message = result.Message ?? "Failed to update visa status to Govt Portal Processing."
+                });
+            }
+        }
+
+        var customerName = !string.IsNullOrWhiteSpace(details.HeadName) ? details.HeadName : details.Agent;
+        var checkResult = await _viewHistoryService.RecordPortalCheckAsync(
+            userId,
+            "Visa",
+            id,
+            details.DocumentNumber,
+            customerName,
+            "Govt Portal Processing",
+            bypassCooldown: isFirstTransition,
+            ct);
+
+        if (!checkResult.Recorded)
+        {
+            return StatusCode(checkResult.StatusCode > 0 ? checkResult.StatusCode : 429, new
+            {
+                message = checkResult.Message ?? "Govt Portal Processing check is on a 2-hour cooldown.",
+                lastCheckedAtUtc = checkResult.LastCheckedAtUtc,
+                nextCheckAvailableAtUtc = checkResult.NextCheckAvailableAtUtc
+            });
+        }
+
+        return Ok(new
+        {
+            message = isFirstTransition
+                ? "Visa status updated to Govt Portal Processing."
+                : "Govt Portal Processing check recorded.",
+            lastCheckedAtUtc = checkResult.LastCheckedAtUtc,
+            nextCheckAvailableAtUtc = checkResult.NextCheckAvailableAtUtc,
+            portalCheckCount = checkResult.PortalCheckCount
+        });
+    }
+
     public record RejectVisaPendingBody(string? desc_note, string? descNote);
 
     [HttpPost("{id:long}/reject")]
@@ -209,9 +273,9 @@ public sealed class VisasController : ControllerBase
         if (details == null) return NotFound("Visa application not found.");
 
         var normStatus = (details.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "operator work complete" && normStatus != "reject pending" && normStatus != "rejected")
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "reject pending" && normStatus != "rejected")
         {
-            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete (current status: {details.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete or while Govt Portal Processing (current status: {details.ProcessingStatus})." });
         }
 
         var rawNote = !string.IsNullOrWhiteSpace(body?.desc_note) ? body.desc_note : body?.descNote;

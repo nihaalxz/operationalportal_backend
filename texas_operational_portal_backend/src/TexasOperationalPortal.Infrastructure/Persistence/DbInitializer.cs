@@ -139,6 +139,55 @@ public static class DbInitializer
                         CREATE UNIQUE INDEX [IX_UserEmailAccounts_UserId_EmailAddress]
                             ON [UserEmailAccounts] ([UserId], [EmailAddress]);
                     END
+
+                    IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'ApplicationViewSummaries')
+                    BEGIN
+                        CREATE TABLE [ApplicationViewSummaries] (
+                            [Id] bigint IDENTITY(1,1) NOT NULL,
+                            [ServiceType] nvarchar(30) NOT NULL,
+                            [EntityId] bigint NOT NULL,
+                            [DocumentNumber] nvarchar(100) NULL,
+                            [CustomerName] nvarchar(200) NULL,
+                            [LastProcessingStatus] nvarchar(60) NULL,
+                            [ViewerUserId] bigint NOT NULL,
+                            [ViewerName] nvarchar(150) NOT NULL,
+                            [ViewerRole] nvarchar(50) NOT NULL,
+                            [VisitCount] int NOT NULL DEFAULT 1,
+                            [FirstViewedAtUtc] datetime2 NOT NULL DEFAULT GETUTCDATE(),
+                            [LastViewedAtUtc] datetime2 NOT NULL DEFAULT GETUTCDATE(),
+                            CONSTRAINT [PK_ApplicationViewSummaries] PRIMARY KEY ([Id]),
+                            CONSTRAINT [FK_ApplicationViewSummaries_Users_ViewerUserId] FOREIGN KEY ([ViewerUserId]) REFERENCES [Users] ([Id]) ON DELETE CASCADE
+                        );
+                        CREATE UNIQUE INDEX [IX_ApplicationViewSummaries_ServiceType_EntityId_ViewerUserId]
+                            ON [ApplicationViewSummaries] ([ServiceType], [EntityId], [ViewerUserId]);
+                        CREATE INDEX [IX_ApplicationViewSummaries_LastViewedAtUtc]
+                            ON [ApplicationViewSummaries] ([LastViewedAtUtc]);
+                        CREATE INDEX [IX_ApplicationViewSummaries_ViewerUserId_LastViewedAtUtc]
+                            ON [ApplicationViewSummaries] ([ViewerUserId], [LastViewedAtUtc]);
+                    END
+
+                    IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'ApplicationViewEvents')
+                    BEGIN
+                        CREATE TABLE [ApplicationViewEvents] (
+                            [Id] bigint IDENTITY(1,1) NOT NULL,
+                            [SummaryId] bigint NOT NULL,
+                            [ServiceType] nvarchar(30) NOT NULL,
+                            [EntityId] bigint NOT NULL,
+                            [ViewerUserId] bigint NOT NULL,
+                            [ViewerName] nvarchar(150) NOT NULL,
+                            [ViewerRole] nvarchar(50) NOT NULL,
+                            [DocumentNumber] nvarchar(100) NULL,
+                            [CustomerName] nvarchar(200) NULL,
+                            [ProcessingStatusAtView] nvarchar(60) NULL,
+                            [ViewedAtUtc] datetime2 NOT NULL DEFAULT GETUTCDATE(),
+                            CONSTRAINT [PK_ApplicationViewEvents] PRIMARY KEY ([Id]),
+                            CONSTRAINT [FK_ApplicationViewEvents_ApplicationViewSummaries_SummaryId] FOREIGN KEY ([SummaryId]) REFERENCES [ApplicationViewSummaries] ([Id]) ON DELETE CASCADE
+                        );
+                        CREATE INDEX [IX_ApplicationViewEvents_SummaryId_ViewedAtUtc]
+                            ON [ApplicationViewEvents] ([SummaryId], [ViewedAtUtc]);
+                        CREATE INDEX [IX_ApplicationViewEvents_ViewedAtUtc]
+                            ON [ApplicationViewEvents] ([ViewedAtUtc]);
+                    END
                 ");
             }
         }

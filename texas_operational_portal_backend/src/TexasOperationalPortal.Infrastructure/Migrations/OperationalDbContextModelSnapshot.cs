@@ -22,6 +22,143 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewEvent", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("CustomerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("DocumentNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<long>("EntityId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("PageView");
+
+                    b.Property<string>("ProcessingStatusAtView")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("ServiceType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<long>("SummaryId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("ViewedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ViewerName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<string>("ViewerRole")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long>("ViewerUserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ViewedAtUtc");
+
+                    b.HasIndex("SummaryId", "ViewedAtUtc");
+
+                    b.HasIndex("ServiceType", "EntityId", "EventType", "ViewedAtUtc");
+
+                    b.ToTable("ApplicationViewEvents");
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewSummary", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("CustomerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("DocumentNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<long>("EntityId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("FirstViewedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("LastPortalCheckedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("LastProcessingStatus")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<DateTime>("LastViewedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("PortalCheckCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("ServiceType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("ViewerName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<string>("ViewerRole")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long>("ViewerUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("VisitCount")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LastViewedAtUtc");
+
+                    b.HasIndex("ViewerUserId", "LastViewedAtUtc");
+
+                    b.HasIndex("ServiceType", "EntityId", "LastPortalCheckedAtUtc");
+
+                    b.HasIndex("ServiceType", "EntityId", "ViewerUserId")
+                        .IsUnique();
+
+                    b.ToTable("ApplicationViewSummaries");
+                });
+
             modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AuditLog", b =>
                 {
                     b.Property<long>("Id")
@@ -468,6 +605,28 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
                     b.ToTable("WorkloadLimits");
                 });
 
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewEvent", b =>
+                {
+                    b.HasOne("TexasOperationalPortal.Domain.Entities.ApplicationViewSummary", "Summary")
+                        .WithMany("Events")
+                        .HasForeignKey("SummaryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Summary");
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewSummary", b =>
+                {
+                    b.HasOne("TexasOperationalPortal.Domain.Entities.OperationalUser", "ViewerUser")
+                        .WithMany()
+                        .HasForeignKey("ViewerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ViewerUser");
+                });
+
             modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.OperationalAssignment", b =>
                 {
                     b.HasOne("TexasOperationalPortal.Domain.Entities.OperationalUser", "AssignedToUser")
@@ -547,6 +706,11 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewSummary", b =>
+                {
+                    b.Navigation("Events");
                 });
 
             modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.OperationalUser", b =>

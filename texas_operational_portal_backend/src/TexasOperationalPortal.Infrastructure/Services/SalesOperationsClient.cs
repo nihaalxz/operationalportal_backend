@@ -285,6 +285,20 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         return new OperatorCompleteVisaWorkResult(false, (int)response.StatusCode, message ?? $"Sales service returned {(int)response.StatusCode}");
     }
 
+    public async Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default)
+    {
+        AddCorrelationIdHeader();
+        var url = $"api/internal/operations/sales-visa/applications/{id}/govt-portal-processing";
+        var response = await _client.PostAsJsonAsync(url, new { processedBy }, ct);
+        if (response.IsSuccessStatusCode)
+        {
+            return new MarkVisaGovtPortalProcessingResult(true, (int)response.StatusCode, null);
+        }
+
+        var message = await ReadErrorMessageAsync(response, ct);
+        return new MarkVisaGovtPortalProcessingResult(false, (int)response.StatusCode, message ?? $"Sales service returned {(int)response.StatusCode}");
+    }
+
     public async Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct)
     {
         AddCorrelationIdHeader();
@@ -523,6 +537,22 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         var url = $"api/internal/operations/sales-visa/applicants/{applicantId}";
         var response = await _client.PutAsJsonAsync(url, request, ct);
         return response.IsSuccessStatusCode;
+    }
+
+    public async Task<IReadOnlyList<BatchProcessingStatusItem>> GetBatchProcessingStatusesAsync(
+        IReadOnlyList<BatchProcessingStatusLookupItem> items,
+        CancellationToken ct = default)
+    {
+        if (items == null || items.Count == 0)
+            return System.Array.Empty<BatchProcessingStatusItem>();
+
+        AddCorrelationIdHeader();
+        var response = await _client.PostAsJsonAsync("api/internal/operations/batch-processing-statuses", items, ct);
+        if (!response.IsSuccessStatusCode)
+            return System.Array.Empty<BatchProcessingStatusItem>();
+
+        var result = await response.Content.ReadFromJsonAsync<List<BatchProcessingStatusItem>>(cancellationToken: ct);
+        return result ?? new List<BatchProcessingStatusItem>();
     }
 
 }

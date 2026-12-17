@@ -79,6 +79,10 @@ public sealed record VisaApplicationDetailResponse
     public string? PaymentMethod { get; init; }
     public DateTime? CreatedAt { get; init; }
     public DateTime? UpdatedAt { get; init; }
+    public DateTime? LastPortalCheckedAtUtc { get; init; }
+    public string? LastPortalCheckedByName { get; init; }
+    public DateTime? NextPortalCheckAtUtc { get; init; }
+    public bool CanLogGovtPortalCheck { get; init; } = true;
     public List<VisaApplicantResponse> Applicants { get; init; } = new();
     public List<GovtFeeDetailResponse> GovtFees { get; init; } = new();
 }

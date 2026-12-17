@@ -15,6 +15,8 @@ public interface IOperationalDbContext
     DbSet<WorkloadLimit> WorkloadLimits { get; }
     DbSet<DealCancellationRequest> DealCancellationRequests { get; }
     DbSet<UserEmailAccount> UserEmailAccounts { get; }
+    DbSet<ApplicationViewSummary> ApplicationViewSummaries { get; }
+    DbSet<ApplicationViewEvent> ApplicationViewEvents { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }

@@ -28,6 +28,21 @@ public sealed record OperatorCompleteVisaWorkResult(
     int StatusCode,
     string? Message);
 
+public sealed record MarkVisaGovtPortalProcessingResult(
+    bool Success,
+    int StatusCode,
+    string? Message);
+
+public sealed record BatchProcessingStatusLookupItem(
+    string ServiceType,
+    long EntityId);
+
+public sealed record BatchProcessingStatusItem(
+    string ServiceType,
+    long EntityId,
+    string? ProcessingStatus,
+    bool OperationClosed);
+
 public interface ISalesOperationsClient
 {
     /// <summary>
@@ -62,6 +77,7 @@ public interface ISalesOperationsClient
     Task<bool> RejectVisaAsync(long id, FileStreamInput? rejectionDoc, string note, string? refundNote, decimal rejectionFee, decimal? payableAmount, long processedBy, CancellationToken ct);
     Task<bool> RequestVisaDocumentUpdateAsync(long id, string note, long processedBy, CancellationToken ct);
     Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
+    Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
     Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct);
     Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct);
 
@@ -83,4 +99,5 @@ public interface ISalesOperationsClient
     Task<bool> CloseVfsOperationAsync(long id, CancellationToken ct = default);
     Task<bool> CloseHolidayOperationAsync(long id, CancellationToken ct = default);
     Task<DealCancelExecutionResult> ExecuteDealCancelAsync(string serviceType, long id, long processedByUserId, string? reason, decimal additionalDeduction = 0m, CancellationToken ct = default);
+    Task<IReadOnlyList<BatchProcessingStatusItem>> GetBatchProcessingStatusesAsync(IReadOnlyList<BatchProcessingStatusLookupItem> items, CancellationToken ct = default);
 }

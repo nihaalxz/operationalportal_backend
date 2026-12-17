@@ -5,6 +5,7 @@ using TexasOperationalPortal.Application.Features.Visas;
 using TexasOperationalPortal.Application.Features.Vfs;
 using TexasOperationalPortal.Application.Features.Holidays;
 using TexasOperationalPortal.Application.Features.Staff;
+using TexasOperationalPortal.Application.Features.ViewHistory;
 
 namespace TexasOperationalPortal.Application;
 
@@ -23,6 +24,7 @@ public static class DependencyInjection
         services.AddScoped<GetHolidayQueueUseCase>();
         services.AddScoped<GetHolidayDetailsUseCase>();
         services.AddScoped<TexasOperationalPortal.Application.Features.Assignments.IAssignmentService, TexasOperationalPortal.Application.Features.Assignments.AssignmentService>();
+        services.AddScoped<IViewHistoryService, ViewHistoryService>();
 
         return services;
     }

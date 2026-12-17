@@ -93,11 +93,13 @@ public sealed class DealCancellationsController : ControllerBase
             string.Equals(booking.ProcessingStatus, "documents_resubmitted", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "govt portal processing", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(booking.ProcessingStatus, "govt_portal_processing", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(booking.ProcessingStatus, "approved", StringComparison.OrdinalIgnoreCase);
 
         if (!isCancellableStatus)
         {
-            return BadRequest(new { message = $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, operator work complete, or approved (current: {booking.ProcessingStatus})." });
+            return BadRequest(new { message = $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, operator work complete, govt portal processing, or approved (current: {booking.ProcessingStatus})." });
         }
 
         var payStatus = (booking.PaymentStatus ?? string.Empty).Trim().ToLowerInvariant();
