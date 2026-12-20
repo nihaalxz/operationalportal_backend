@@ -41,7 +41,8 @@ public sealed record BatchProcessingStatusItem(
     string ServiceType,
     long EntityId,
     string? ProcessingStatus,
-    bool OperationClosed);
+    bool OperationClosed,
+    string? PassportNumber = null);
 
 public interface ISalesOperationsClient
 {
@@ -100,4 +101,5 @@ public interface ISalesOperationsClient
     Task<bool> CloseHolidayOperationAsync(long id, CancellationToken ct = default);
     Task<DealCancelExecutionResult> ExecuteDealCancelAsync(string serviceType, long id, long processedByUserId, string? reason, decimal additionalDeduction = 0m, CancellationToken ct = default);
     Task<IReadOnlyList<BatchProcessingStatusItem>> GetBatchProcessingStatusesAsync(IReadOnlyList<BatchProcessingStatusLookupItem> items, CancellationToken ct = default);
+    Task<IReadOnlyList<long>> SearchVisaIdsByPassportAsync(string query, CancellationToken ct = default);
 }

@@ -182,19 +182,103 @@ public sealed class ViewHistoryServiceTests
         Assert.Equal("Govt Portal Processing", ev.ProcessingStatusAtView);
     }
 
+    [Fact]
+    public async Task GetSummaryListAsync_And_GetTimelineEventsAsync_ShouldHydratePassportNumber()
+    {
+        using var db = CreateDbContext();
+        db.Users.Add(new OperationalUser
+        {
+            Id = 20,
+            Name = "Receptionist P",
+            Email = "recp@texas.com",
+            PasswordHash = "hash",
+            UserType = UserType.Receptionist
+        });
+        await db.SaveChangesAsync();
+
+        var stubClient = new StubSalesOperationsClient(_ =>
+            Task.FromResult<IReadOnlyList<BatchProcessingStatusItem>>(new[]
+            {
+                new BatchProcessingStatusItem("Visa", 501, "Govt Portal Processing", false, "AI948358")
+            }));
+
+        var sut = new ViewHistoryService(db, stubClient);
+        await sut.TrackViewAsync(20, new TrackApplicationViewRequest("Visa", 501, "TXSVISA000501", "Hassan Raza", "under review"));
+
+        var summary = await sut.GetSummaryListAsync(new ViewHistoryQueryFilter());
+        var summaryItem = Assert.Single(summary.Items);
+        Assert.Equal("AI948358", summaryItem.PassportNumber);
+
+        var timeline = await sut.GetTimelineEventsAsync(new ViewHistoryQueryFilter());
+        var eventItem = Assert.Single(timeline.Items);
+        Assert.Equal("AI948358", eventItem.PassportNumber);
+
+        var detail = await sut.GetSummaryEventsAsync(summaryItem.SummaryId);
+        Assert.NotNull(detail);
+        Assert.Equal("AI948358", detail!.Summary.PassportNumber);
+    }
+
+    [Fact]
+    public async Task GetSummaryListAsync_And_GetTimelineEventsAsync_ShouldSearchByPassportNumber()
+    {
+        using var db = CreateDbContext();
+        db.Users.Add(new OperationalUser
+        {
+            Id = 21,
+            Name = "Operator P",
+            Email = "opp@texas.com",
+            PasswordHash = "hash",
+            UserType = UserType.Operations
+        });
+        await db.SaveChangesAsync();
+
+        var stubClient = new StubSalesOperationsClient(
+            _ => Task.FromResult<IReadOnlyList<BatchProcessingStatusItem>>(new[]
+            {
+                new BatchProcessingStatusItem("Visa", 601, "under review", false, "PP111222"),
+                new BatchProcessingStatusItem("Visa", 602, "under review", false, "ZZ999888")
+            }),
+            query => Task.FromResult<IReadOnlyList<long>>(
+                query.Contains("PP111", StringComparison.OrdinalIgnoreCase) ? new long[] { 601 } : Array.Empty<long>()));
+
+        var sut = new ViewHistoryService(db, stubClient);
+        await sut.TrackViewAsync(21, new TrackApplicationViewRequest("Visa", 601, "TXSVISA000601", "Alice One", "under review"));
+        await sut.TrackViewAsync(21, new TrackApplicationViewRequest("Visa", 602, "TXSVISA000602", "Bob Two", "under review"));
+
+        var summary = await sut.GetSummaryListAsync(new ViewHistoryQueryFilter { Search = "PP111" });
+        var summaryItem = Assert.Single(summary.Items);
+        Assert.Equal(601, summaryItem.EntityId);
+        Assert.Equal("PP111222", summaryItem.PassportNumber);
+
+        var timeline = await sut.GetTimelineEventsAsync(new ViewHistoryQueryFilter { Search = "PP111" });
+        var eventItem = Assert.Single(timeline.Items);
+        Assert.Equal(601, eventItem.EntityId);
+        Assert.Equal("PP111222", eventItem.PassportNumber);
+    }
+
     private sealed class StubSalesOperationsClient : ISalesOperationsClient
     {
         private readonly Func<IReadOnlyList<BatchProcessingStatusLookupItem>, Task<IReadOnlyList<BatchProcessingStatusItem>>> _batchHandler;
+        private readonly Func<string, Task<IReadOnlyList<long>>>? _passportSearchHandler;
 
         public StubSalesOperationsClient(
-            Func<IReadOnlyList<BatchProcessingStatusLookupItem>, Task<IReadOnlyList<BatchProcessingStatusItem>>> batchHandler)
+            Func<IReadOnlyList<BatchProcessingStatusLookupItem>, Task<IReadOnlyList<BatchProcessingStatusItem>>> batchHandler,
+            Func<string, Task<IReadOnlyList<long>>>? passportSearchHandler = null)
         {
             _batchHandler = batchHandler;
+            _passportSearchHandler = passportSearchHandler;
         }
 
         public Task<IReadOnlyList<BatchProcessingStatusItem>> GetBatchProcessingStatusesAsync(
             IReadOnlyList<BatchProcessingStatusLookupItem> items,
             CancellationToken ct = default) => _batchHandler(items);
+
+        public Task<IReadOnlyList<long>> SearchVisaIdsByPassportAsync(
+            string query,
+            CancellationToken ct = default) =>
+            _passportSearchHandler is not null
+                ? _passportSearchHandler(query)
+                : Task.FromResult<IReadOnlyList<long>>(Array.Empty<long>());
 
         public Task<OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(CancellationToken ct) => throw new NotImplementedException();
         public Task<PagedResponse<VisaApplicationSummaryResponse>> GetVisaApplicationsAsync(int page, int pageSize, string? status, string? search, CancellationToken ct) => throw new NotImplementedException();

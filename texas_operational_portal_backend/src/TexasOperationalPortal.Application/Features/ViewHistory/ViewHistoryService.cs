@@ -146,7 +146,8 @@ public sealed class ViewHistoryService : IViewHistoryService
         ViewHistoryQueryFilter filter,
         CancellationToken ct = default)
     {
-        var baseQuery = ApplySummaryFilters(_db.ApplicationViewSummaries.AsNoTracking(), filter);
+        var passportVisaIds = await ResolveMatchingPassportVisaIdsAsync(filter, ct);
+        var baseQuery = ApplySummaryFilters(_db.ApplicationViewSummaries.AsNoTracking(), filter, passportVisaIds);
 
         var totalCount = await baseQuery.CountAsync(ct);
         var metrics = await ComputeSummaryMetricsAsync(baseQuery, ct);
@@ -169,10 +170,16 @@ public sealed class ViewHistoryService : IViewHistoryService
             .Take(filter.PageSize)
             .ToListAsync(ct);
 
-        var liveStatuses = await ResolveLiveStatusesAsync(items, ct);
+        var liveMeta = await ResolveLiveMetadataAsync(
+            items.Select(s => (s.ServiceType, s.EntityId)),
+            ct);
 
         return new ViewHistorySummaryListResponse(
-            Items: items.Select(s => MapSummaryDto(s, ResolveStatusForItem(s, liveStatuses))).ToList(),
+            Items: items.Select(s =>
+            {
+                var meta = ResolveMetaForItem(s.ServiceType, s.EntityId, liveMeta);
+                return MapSummaryDto(s, meta.ProcessingStatus, meta.PassportNumber);
+            }).ToList(),
             TotalCount: totalCount,
             Page: filter.Page,
             PageSize: filter.PageSize,
@@ -185,7 +192,8 @@ public sealed class ViewHistoryService : IViewHistoryService
         ViewHistoryQueryFilter filter,
         CancellationToken ct = default)
     {
-        var summaryQuery = ApplySummaryFilters(_db.ApplicationViewSummaries.AsNoTracking(), filter);
+        var passportVisaIds = await ResolveMatchingPassportVisaIdsAsync(filter, ct);
+        var summaryQuery = ApplySummaryFilters(_db.ApplicationViewSummaries.AsNoTracking(), filter, passportVisaIds);
         var metrics = await ComputeSummaryMetricsAsync(summaryQuery, ct);
         var viewers = await LoadViewerOptionsAsync(ct);
 
@@ -215,7 +223,8 @@ public sealed class ViewHistoryService : IViewHistoryService
                 (e.DocumentNumber != null && e.DocumentNumber.ToLower().Contains(term)) ||
                 (e.CustomerName != null && e.CustomerName.ToLower().Contains(term)) ||
                 e.ViewerName.ToLower().Contains(term) ||
-                e.EntityId.ToString().Contains(term));
+                e.EntityId.ToString().Contains(term) ||
+                (passportVisaIds.Count > 0 && e.ServiceType == "Visa" && passportVisaIds.Contains(e.EntityId)));
         }
 
         var (fromUtc, toUtcExclusive) = ResolveBahrainUtcBounds(filter.FromDate, filter.ToDate);
@@ -236,8 +245,16 @@ public sealed class ViewHistoryService : IViewHistoryService
             .Take(filter.PageSize)
             .ToListAsync(ct);
 
+        var liveMeta = await ResolveLiveMetadataAsync(
+            items.Select(e => (e.ServiceType, e.EntityId)),
+            ct);
+
         return new ViewHistoryEventsListResponse(
-            Items: items.Select(MapEventDto).ToList(),
+            Items: items.Select(e =>
+            {
+                var meta = ResolveMetaForItem(e.ServiceType, e.EntityId, liveMeta);
+                return MapEventDto(e, meta.PassportNumber);
+            }).ToList(),
             TotalCount: totalCount,
             Page: filter.Page,
             PageSize: filter.PageSize,
@@ -263,11 +280,14 @@ public sealed class ViewHistoryService : IViewHistoryService
             .ThenByDescending(e => e.Id)
             .ToListAsync(ct);
 
-        var liveStatuses = await ResolveLiveStatusesAsync(new[] { summary }, ct);
+        var liveMeta = await ResolveLiveMetadataAsync(
+            new[] { (summary.ServiceType, summary.EntityId) },
+            ct);
+        var summaryMeta = ResolveMetaForItem(summary.ServiceType, summary.EntityId, liveMeta);
 
         return new ViewHistoryDetailEventsResponse(
-            Summary: MapSummaryDto(summary, ResolveStatusForItem(summary, liveStatuses)),
-            Events: events.Select(MapEventDto).ToList()
+            Summary: MapSummaryDto(summary, summaryMeta.ProcessingStatus, summaryMeta.PassportNumber),
+            Events: events.Select(e => MapEventDto(e, summaryMeta.PassportNumber)).ToList()
         );
     }
 
@@ -467,9 +487,36 @@ public sealed class ViewHistoryService : IViewHistoryService
             now.Add(PortalCheckCooldown));
     }
 
+    private async Task<IReadOnlyCollection<long>> ResolveMatchingPassportVisaIdsAsync(
+        ViewHistoryQueryFilter filter,
+        CancellationToken ct)
+    {
+        if (_salesClient == null || string.IsNullOrWhiteSpace(filter.Search))
+        {
+            return Array.Empty<long>();
+        }
+
+        var canonicalService = NormalizeServiceType(filter.ServiceType);
+        if (canonicalService != null && canonicalService != "Visa")
+        {
+            return Array.Empty<long>();
+        }
+
+        try
+        {
+            var ids = await _salesClient.SearchVisaIdsByPassportAsync(filter.Search.Trim(), ct);
+            return ids.Count > 0 ? ids.ToHashSet() : Array.Empty<long>();
+        }
+        catch
+        {
+            return Array.Empty<long>();
+        }
+    }
+
     private static IQueryable<ApplicationViewSummary> ApplySummaryFilters(
         IQueryable<ApplicationViewSummary> query,
-        ViewHistoryQueryFilter filter)
+        ViewHistoryQueryFilter filter,
+        IReadOnlyCollection<long>? passportVisaIds = null)
     {
         var canonicalService = NormalizeServiceType(filter.ServiceType);
         if (canonicalService != null)
@@ -491,11 +538,13 @@ public sealed class ViewHistoryService : IViewHistoryService
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
             var term = filter.Search.Trim().ToLowerInvariant();
+            var hasPassportMatches = passportVisaIds is { Count: > 0 };
             query = query.Where(s =>
                 (s.DocumentNumber != null && s.DocumentNumber.ToLower().Contains(term)) ||
                 (s.CustomerName != null && s.CustomerName.ToLower().Contains(term)) ||
                 s.ViewerName.ToLower().Contains(term) ||
-                s.EntityId.ToString().Contains(term));
+                s.EntityId.ToString().Contains(term) ||
+                (hasPassportMatches && s.ServiceType == "Visa" && passportVisaIds!.Contains(s.EntityId)));
         }
 
         var (fromUtc, toUtcExclusive) = ResolveBahrainUtcBounds(filter.FromDate, filter.ToDate);
@@ -608,19 +657,21 @@ public sealed class ViewHistoryService : IViewHistoryService
         return trimmed.Length > maxLen ? trimmed[..maxLen] : trimmed;
     }
 
-    private async Task<Dictionary<(string ServiceType, long EntityId), string?>> ResolveLiveStatusesAsync(
-        IReadOnlyList<ApplicationViewSummary> summaries,
+    private sealed record LiveBookingMetadata(string? ProcessingStatus, string? PassportNumber);
+
+    private async Task<Dictionary<(string ServiceType, long EntityId), LiveBookingMetadata>> ResolveLiveMetadataAsync(
+        IEnumerable<(string ServiceType, long EntityId)> items,
         CancellationToken ct)
     {
-        var map = new Dictionary<(string ServiceType, long EntityId), string?>();
-        if (_salesClient == null || summaries.Count == 0)
+        var map = new Dictionary<(string ServiceType, long EntityId), LiveBookingMetadata>();
+        if (_salesClient == null)
         {
             return map;
         }
 
-        var lookups = summaries
-            .Where(s => s.EntityId > 0 && !string.IsNullOrWhiteSpace(s.ServiceType))
-            .Select(s => new BatchProcessingStatusLookupItem(s.ServiceType, s.EntityId))
+        var lookups = items
+            .Where(x => x.EntityId > 0 && !string.IsNullOrWhiteSpace(x.ServiceType))
+            .Select(x => new BatchProcessingStatusLookupItem(x.ServiceType, x.EntityId))
             .Distinct()
             .ToList();
 
@@ -635,10 +686,9 @@ public sealed class ViewHistoryService : IViewHistoryService
             foreach (var item in liveItems)
             {
                 var canonical = NormalizeServiceType(item.ServiceType) ?? item.ServiceType;
-                if (!string.IsNullOrWhiteSpace(item.ProcessingStatus))
-                {
-                    map[(canonical, item.EntityId)] = item.ProcessingStatus.Trim();
-                }
+                var procStatus = !string.IsNullOrWhiteSpace(item.ProcessingStatus) ? item.ProcessingStatus.Trim() : null;
+                var passportNo = !string.IsNullOrWhiteSpace(item.PassportNumber) ? item.PassportNumber.Trim() : null;
+                map[(canonical, item.EntityId)] = new LiveBookingMetadata(procStatus, passportNo);
             }
         }
         catch
@@ -649,17 +699,21 @@ public sealed class ViewHistoryService : IViewHistoryService
         return map;
     }
 
-    private static string? ResolveStatusForItem(
-        ApplicationViewSummary s,
-        IReadOnlyDictionary<(string ServiceType, long EntityId), string?> liveStatuses)
+    private static LiveBookingMetadata ResolveMetaForItem(
+        string serviceType,
+        long entityId,
+        IReadOnlyDictionary<(string ServiceType, long EntityId), LiveBookingMetadata> liveMeta)
     {
-        var canonical = NormalizeServiceType(s.ServiceType) ?? s.ServiceType;
-        return liveStatuses.TryGetValue((canonical, s.EntityId), out var liveStatus) && !string.IsNullOrWhiteSpace(liveStatus)
-            ? liveStatus
-            : s.LastProcessingStatus;
+        var canonical = NormalizeServiceType(serviceType) ?? serviceType;
+        return liveMeta.TryGetValue((canonical, entityId), out var meta)
+            ? meta
+            : new LiveBookingMetadata(null, null);
     }
 
-    private static ViewHistorySummaryItemDto MapSummaryDto(ApplicationViewSummary s, string? effectiveStatus = null) => new(
+    private static ViewHistorySummaryItemDto MapSummaryDto(
+        ApplicationViewSummary s,
+        string? effectiveStatus = null,
+        string? passportNumber = null) => new(
         SummaryId: s.Id,
         ServiceType: s.ServiceType,
         EntityId: s.EntityId,
@@ -675,10 +729,11 @@ public sealed class ViewHistoryService : IViewHistoryService
         PortalCheckCount: s.PortalCheckCount,
         LastPortalCheckedAtUtc: s.LastPortalCheckedAtUtc.HasValue
             ? DateTime.SpecifyKind(s.LastPortalCheckedAtUtc.Value, DateTimeKind.Utc)
-            : null
+            : null,
+        PassportNumber: passportNumber
     );
 
-    private static ViewHistoryEventItemDto MapEventDto(ApplicationViewEvent e) => new(
+    private static ViewHistoryEventItemDto MapEventDto(ApplicationViewEvent e, string? passportNumber = null) => new(
         Id: e.Id,
         SummaryId: e.SummaryId,
         ServiceType: e.ServiceType,
@@ -690,6 +745,7 @@ public sealed class ViewHistoryService : IViewHistoryService
         ViewerRole: e.ViewerRole,
         ProcessingStatusAtView: e.ProcessingStatusAtView,
         ViewedAtUtc: DateTime.SpecifyKind(e.ViewedAtUtc, DateTimeKind.Utc),
-        EventType: string.IsNullOrWhiteSpace(e.EventType) ? "PageView" : e.EventType
+        EventType: string.IsNullOrWhiteSpace(e.EventType) ? "PageView" : e.EventType,
+        PassportNumber: passportNumber
     );
 }

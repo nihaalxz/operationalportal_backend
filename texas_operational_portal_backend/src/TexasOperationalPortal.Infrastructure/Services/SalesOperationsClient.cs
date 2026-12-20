@@ -557,4 +557,21 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         return result ?? new List<BatchProcessingStatusItem>();
     }
 
+    public async Task<IReadOnlyList<long>> SearchVisaIdsByPassportAsync(
+        string query,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return System.Array.Empty<long>();
+
+        AddCorrelationIdHeader();
+        var url = $"api/internal/operations/visas/search-ids-by-passport?query={System.Uri.EscapeDataString(query.Trim())}";
+        var response = await _client.GetAsync(url, ct);
+        if (!response.IsSuccessStatusCode)
+            return System.Array.Empty<long>();
+
+        var result = await response.Content.ReadFromJsonAsync<List<long>>(cancellationToken: ct);
+        return result ?? new List<long>();
+    }
+
 }

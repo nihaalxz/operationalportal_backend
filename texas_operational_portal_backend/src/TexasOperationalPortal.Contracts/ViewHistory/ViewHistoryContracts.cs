@@ -32,7 +32,8 @@ public sealed record ViewHistorySummaryItemDto(
     DateTime FirstViewedAtUtc,
     DateTime LastViewedAtUtc,
     int PortalCheckCount = 0,
-    DateTime? LastPortalCheckedAtUtc = null
+    DateTime? LastPortalCheckedAtUtc = null,
+    string? PassportNumber = null
 );
 
 public sealed record ViewHistoryEventItemDto(
@@ -47,7 +48,8 @@ public sealed record ViewHistoryEventItemDto(
     string ViewerRole,
     string? ProcessingStatusAtView,
     DateTime ViewedAtUtc,
-    string EventType = "PageView"
+    string EventType = "PageView",
+    string? PassportNumber = null
 );
 
 public sealed record ViewHistoryViewerOptionDto(
