@@ -20,6 +20,7 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
     private readonly HttpClient _client;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ILogger<SalesOperationsClient> _logger;
+    private readonly string _accountsBaseUrl;
 
     public SalesOperationsClient(
         HttpClient client, 
@@ -30,6 +31,7 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         _client = client;
         _httpContextAccessor = httpContextAccessor;
         _logger = logger;
+        _accountsBaseUrl = (config["AccountsPortal:BaseUrl"] ?? "https://api-accounts.texastravels.cloud").TrimEnd('/');
 
         var apiKey = config["SalesPortal:ApiKey"] ?? "tx_ops_secure_888";
         _client.DefaultRequestHeaders.Add("X-OPS-KEY", apiKey);
@@ -441,7 +443,7 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
     {
         try
         {
-            var directRes = await _client.GetFromJsonAsync<List<SupplierResponse>>("https://accountstexas.runasp.net/api/Supplier", ct);
+            var directRes = await _client.GetFromJsonAsync<List<SupplierResponse>>($"{_accountsBaseUrl}/api/Supplier", ct);
             if (directRes != null && directRes.Count > 0) return directRes;
         }
         catch { }
