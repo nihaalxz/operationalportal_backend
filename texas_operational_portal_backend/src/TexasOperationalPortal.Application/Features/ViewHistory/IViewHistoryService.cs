@@ -14,7 +14,8 @@ public sealed record ViewHistoryQueryFilter(
     DateTime? ToDate = null,
     string? Sort = "lastVisitedDesc",
     int Page = 1,
-    int PageSize = 20
+    int PageSize = 20,
+    string? EventType = null
 );
 
 public interface IViewHistoryService
@@ -49,5 +50,15 @@ public interface IViewHistoryService
         string? customerName,
         string? processingStatus,
         bool bypassCooldown = false,
+        CancellationToken ct = default);
+
+    Task RecordActionAsync(
+        long userId,
+        string serviceType,
+        long entityId,
+        string eventType,
+        string? documentNumber = null,
+        string? customerName = null,
+        string? processingStatus = null,
         CancellationToken ct = default);
 }

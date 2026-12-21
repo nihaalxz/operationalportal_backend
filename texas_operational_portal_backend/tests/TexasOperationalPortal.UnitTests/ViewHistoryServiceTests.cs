@@ -256,6 +256,72 @@ public sealed class ViewHistoryServiceTests
         Assert.Equal("PP111222", eventItem.PassportNumber);
     }
 
+    [Fact]
+    public async Task RecordActionAsync_ShouldLogApproveRejectAndFilterTimelineByEventType()
+    {
+        using var db = CreateDbContext();
+        db.Users.AddRange(
+            new OperationalUser
+            {
+                Id = 30,
+                Name = "Receptionist A",
+                Email = "reca@texas.com",
+                PasswordHash = "hash",
+                UserType = UserType.Receptionist
+            },
+            new OperationalUser
+            {
+                Id = 31,
+                Name = "Ops Admin",
+                Email = "admin@texas.com",
+                PasswordHash = "hash",
+                UserType = UserType.Admin
+            });
+        await db.SaveChangesAsync();
+
+        var sut = new ViewHistoryService(db);
+        await sut.TrackViewAsync(30, new TrackApplicationViewRequest("Visa", 701, "TXSVISA000701", "Client A", "Operator Work Complete"));
+        await sut.RecordActionAsync(30, "Visa", 701, "Approved", "TXSVISA000701", "Client A", "approved");
+        await sut.RecordActionAsync(31, "Visa", 702, "Rejected", "TXSVISA000702", "Client B", "reject pending");
+
+        var approvedOnly = await sut.GetTimelineEventsAsync(new ViewHistoryQueryFilter { EventType = "Approved" });
+        var approvedEv = Assert.Single(approvedOnly.Items);
+        Assert.Equal("Receptionist A", approvedEv.ViewerName);
+        Assert.Equal("Approved", approvedEv.EventType);
+        Assert.Equal("approved", approvedEv.ProcessingStatusAtView);
+
+        var rejectedOnly = await sut.GetTimelineEventsAsync(new ViewHistoryQueryFilter { EventType = "Rejected" });
+        var rejectedEv = Assert.Single(rejectedOnly.Items);
+        Assert.Equal("Ops Admin", rejectedEv.ViewerName);
+        Assert.Equal("Admin", rejectedEv.ViewerRole);
+        Assert.Equal("Rejected", rejectedEv.EventType);
+    }
+
+    [Fact]
+    public async Task RecordActionAsync_ShouldReuseDocumentAndCustomerFallbackWhenOmitted()
+    {
+        using var db = CreateDbContext();
+        db.Users.Add(new OperationalUser
+        {
+            Id = 32,
+            Name = "Operator X",
+            Email = "opx@texas.com",
+            PasswordHash = "hash",
+            UserType = UserType.Operations
+        });
+        await db.SaveChangesAsync();
+
+        var sut = new ViewHistoryService(db);
+        await sut.TrackViewAsync(32, new TrackApplicationViewRequest("Visa", 703, "TXSVISA000703", "Client C", "under review"));
+        await sut.RecordActionAsync(32, "Visa", 703, "OperatorWorkComplete", processingStatus: "Operator Work Complete");
+
+        var events = await sut.GetTimelineEventsAsync(new ViewHistoryQueryFilter { EventType = "OperatorWorkComplete" });
+        var ev = Assert.Single(events.Items);
+        Assert.Equal("TXSVISA000703", ev.DocumentNumber);
+        Assert.Equal("Client C", ev.CustomerName);
+        Assert.Equal("OperatorWorkComplete", ev.EventType);
+    }
+
     private sealed class StubSalesOperationsClient : ISalesOperationsClient
     {
         private readonly Func<IReadOnlyList<BatchProcessingStatusLookupItem>, Task<IReadOnlyList<BatchProcessingStatusItem>>> _batchHandler;

@@ -152,6 +152,18 @@ public sealed class VisasController : ControllerBase
         }
         catch { }
 
+        try
+        {
+            await _viewHistoryService.RecordActionAsync(
+                userId,
+                "Visa",
+                id,
+                "OperatorWorkComplete",
+                processingStatus: "Operator Work Complete",
+                ct: ct);
+        }
+        catch { }
+
         return Ok(new { message = "Operator work completed. Visa is ready for Receptionist approval/rejection." });
     }
 
@@ -187,14 +199,31 @@ public sealed class VisasController : ControllerBase
         }
 
         // Visa document upload is handled in the Accounts Portal
-        var success = await _salesClient.ApproveVisaAsync(id, null, desc_note, GetCurrentUserId(), ct);
+        var userId = GetCurrentUserId();
+        var success = await _salesClient.ApproveVisaAsync(id, null, desc_note, userId, ct);
         if (success)
         {
             try
             {
-                await _assignmentService.CompleteOperationAsync("Visa", id, GetCurrentUserId(), ct);
+                await _assignmentService.CompleteOperationAsync("Visa", id, userId, ct);
             }
             catch { }
+
+            try
+            {
+                var customerName = !string.IsNullOrWhiteSpace(details.HeadName) ? details.HeadName : details.Agent;
+                await _viewHistoryService.RecordActionAsync(
+                    userId,
+                    "Visa",
+                    id,
+                    "Approved",
+                    details.DocumentNumber,
+                    customerName,
+                    "approved",
+                    ct);
+            }
+            catch { }
+
             return Ok();
         }
         return StatusCode(500, "Failed to approve visa on sales service.");
@@ -280,16 +309,33 @@ public sealed class VisasController : ControllerBase
 
         var rawNote = !string.IsNullOrWhiteSpace(body?.desc_note) ? body.desc_note : body?.descNote;
         var note = !string.IsNullOrWhiteSpace(rawNote) ? rawNote.Trim() : "Rejected by Receptionist";
+        var userId = GetCurrentUserId();
 
-        var success = await _salesClient.MarkVisaRejectPendingAsync(id, note, GetCurrentUserId(), ct);
+        var success = await _salesClient.MarkVisaRejectPendingAsync(id, note, userId, ct);
 
         if (success)
         {
             try
             {
-                await _assignmentService.CompleteOperationAsync("Visa", id, GetCurrentUserId(), ct);
+                await _assignmentService.CompleteOperationAsync("Visa", id, userId, ct);
             }
             catch { }
+
+            try
+            {
+                var customerName = !string.IsNullOrWhiteSpace(details.HeadName) ? details.HeadName : details.Agent;
+                await _viewHistoryService.RecordActionAsync(
+                    userId,
+                    "Visa",
+                    id,
+                    "Rejected",
+                    details.DocumentNumber,
+                    customerName,
+                    "reject pending",
+                    ct);
+            }
+            catch { }
+
             return Ok(new { message = "Visa marked Reject Pending. Accounts Portal will finalize settlement and rejection letter." });
         }
         return StatusCode(500, "Failed to mark visa Reject Pending on sales service.");
@@ -304,8 +350,24 @@ public sealed class VisasController : ControllerBase
         var note = !string.IsNullOrWhiteSpace(body.request_note) ? body.request_note : body.requestNote;
         if (string.IsNullOrWhiteSpace(note)) return BadRequest("request_note is required.");
 
-        var success = await _salesClient.RequestVisaDocumentUpdateAsync(id, note, GetCurrentUserId(), ct);
-        return success ? Ok() : StatusCode(500, "Failed to request document update on sales service.");
+        var userId = GetCurrentUserId();
+        var success = await _salesClient.RequestVisaDocumentUpdateAsync(id, note, userId, ct);
+        if (success)
+        {
+            try
+            {
+                await _viewHistoryService.RecordActionAsync(
+                    userId,
+                    "Visa",
+                    id,
+                    "DocUpdateRequested",
+                    processingStatus: "document update requested",
+                    ct: ct);
+            }
+            catch { }
+            return Ok();
+        }
+        return StatusCode(500, "Failed to request document update on sales service.");
     }
 
     public class UpdatePayableAmountDto

@@ -211,6 +211,19 @@ public sealed class ViewHistoryService : IViewHistoryService
             eventQuery = eventQuery.Where(e => e.ViewerRole == normalizedRole);
         }
 
+        var normalizedEventType = NormalizeEventTypeFilter(filter.EventType);
+        if (normalizedEventType != null)
+        {
+            if (normalizedEventType == "PageView")
+            {
+                eventQuery = eventQuery.Where(e => string.IsNullOrEmpty(e.EventType) || e.EventType == "PageView");
+            }
+            else
+            {
+                eventQuery = eventQuery.Where(e => e.EventType == normalizedEventType);
+            }
+        }
+
         if (filter.ViewerUserId.HasValue && filter.ViewerUserId.Value > 0)
         {
             eventQuery = eventQuery.Where(e => e.ViewerUserId == filter.ViewerUserId.Value);
@@ -391,91 +404,17 @@ public sealed class ViewHistoryService : IViewHistoryService
             }
         }
 
-        var viewerRole = user.UserType.ToString();
-        var viewerName = string.IsNullOrWhiteSpace(user.Name) ? user.Email : user.Name.Trim();
-        var cleanDoc = TrimOrNull(documentNumber, 100);
-        var cleanCustomer = TrimOrNull(customerName, 200);
-        var cleanStatus = TrimOrNull(processingStatus, 60) ?? "Govt Portal Processing";
-
-        var summary = await _db.ApplicationViewSummaries
-            .FirstOrDefaultAsync(s =>
-                s.ServiceType == canonicalService &&
-                s.EntityId == entityId &&
-                s.ViewerUserId == userId, ct);
-
-        if (summary != null)
-        {
-            if (cleanDoc != null) summary.DocumentNumber = cleanDoc;
-            if (cleanCustomer != null) summary.CustomerName = cleanCustomer;
-            summary.LastProcessingStatus = cleanStatus;
-            summary.ViewerName = viewerName;
-            summary.ViewerRole = viewerRole;
-            summary.VisitCount += 1;
-            summary.PortalCheckCount += 1;
-            summary.LastViewedAtUtc = now;
-            summary.LastPortalCheckedAtUtc = now;
-
-            _db.ApplicationViewEvents.Add(new ApplicationViewEvent
-            {
-                SummaryId = summary.Id,
-                ServiceType = canonicalService,
-                EntityId = entityId,
-                ViewerUserId = userId,
-                ViewerName = viewerName,
-                ViewerRole = viewerRole,
-                DocumentNumber = summary.DocumentNumber,
-                CustomerName = summary.CustomerName,
-                ProcessingStatusAtView = cleanStatus,
-                EventType = "PortalCheck",
-                ViewedAtUtc = now
-            });
-
-            await _db.SaveChangesAsync(ct);
-            return new RecordPortalCheckResult(
-                true,
-                200,
-                summary.Id,
-                summary.VisitCount,
-                summary.PortalCheckCount,
-                now,
-                now.Add(PortalCheckCooldown));
-        }
-
-        summary = new ApplicationViewSummary
-        {
-            ServiceType = canonicalService,
-            EntityId = entityId,
-            DocumentNumber = cleanDoc,
-            CustomerName = cleanCustomer,
-            LastProcessingStatus = cleanStatus,
-            ViewerUserId = userId,
-            ViewerName = viewerName,
-            ViewerRole = viewerRole,
-            VisitCount = 1,
-            PortalCheckCount = 1,
-            FirstViewedAtUtc = now,
-            LastViewedAtUtc = now,
-            LastPortalCheckedAtUtc = now
-        };
-
-        var ev = new ApplicationViewEvent
-        {
-            Summary = summary,
-            ServiceType = canonicalService,
-            EntityId = entityId,
-            ViewerUserId = userId,
-            ViewerName = viewerName,
-            ViewerRole = viewerRole,
-            DocumentNumber = cleanDoc,
-            CustomerName = cleanCustomer,
-            ProcessingStatusAtView = cleanStatus,
-            EventType = "PortalCheck",
-            ViewedAtUtc = now
-        };
-
-        _db.ApplicationViewSummaries.Add(summary);
-        _db.ApplicationViewEvents.Add(ev);
-        await _db.SaveChangesAsync(ct);
+        var (summary, _) = await UpsertActionEventAsync(
+            user,
+            canonicalService,
+            entityId,
+            "PortalCheck",
+            documentNumber,
+            customerName,
+            TrimOrNull(processingStatus, 60) ?? "Govt Portal Processing",
+            isPortalCheck: true,
+            now,
+            ct);
 
         return new RecordPortalCheckResult(
             true,
@@ -485,6 +424,161 @@ public sealed class ViewHistoryService : IViewHistoryService
             summary.PortalCheckCount,
             now,
             now.Add(PortalCheckCooldown));
+    }
+
+    public async Task RecordActionAsync(
+        long userId,
+        string serviceType,
+        long entityId,
+        string eventType,
+        string? documentNumber = null,
+        string? customerName = null,
+        string? processingStatus = null,
+        CancellationToken ct = default)
+    {
+        if (userId <= 0 || entityId <= 0 || string.IsNullOrWhiteSpace(eventType))
+        {
+            return;
+        }
+
+        var canonicalService = NormalizeServiceType(serviceType);
+        if (canonicalService is null)
+        {
+            return;
+        }
+
+        var user = await _db.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == userId, ct);
+
+        if (user == null)
+        {
+            return;
+        }
+
+        var canonicalEventType = NormalizeEventTypeFilter(eventType) ?? TrimOrNull(eventType, 50) ?? "Action";
+        await UpsertActionEventAsync(
+            user,
+            canonicalService,
+            entityId,
+            canonicalEventType,
+            documentNumber,
+            customerName,
+            TrimOrNull(processingStatus, 60),
+            isPortalCheck: false,
+            DateTime.UtcNow,
+            ct);
+    }
+
+    private async Task<(ApplicationViewSummary Summary, ApplicationViewEvent Event)> UpsertActionEventAsync(
+        OperationalUser user,
+        string canonicalService,
+        long entityId,
+        string eventType,
+        string? documentNumber,
+        string? customerName,
+        string? cleanStatus,
+        bool isPortalCheck,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var viewerRole = user.UserType.ToString();
+        var viewerName = string.IsNullOrWhiteSpace(user.Name) ? user.Email : user.Name.Trim();
+        var cleanDoc = TrimOrNull(documentNumber, 100);
+        var cleanCustomer = TrimOrNull(customerName, 200);
+
+        if (cleanDoc == null || cleanCustomer == null)
+        {
+            var fallbackMeta = await _db.ApplicationViewSummaries
+                .AsNoTracking()
+                .Where(s => s.ServiceType == canonicalService && s.EntityId == entityId)
+                .OrderByDescending(s => s.LastViewedAtUtc)
+                .Select(s => new { s.DocumentNumber, s.CustomerName })
+                .FirstOrDefaultAsync(ct);
+
+            cleanDoc ??= fallbackMeta?.DocumentNumber;
+            cleanCustomer ??= fallbackMeta?.CustomerName;
+        }
+
+        var summary = await _db.ApplicationViewSummaries
+            .FirstOrDefaultAsync(s =>
+                s.ServiceType == canonicalService &&
+                s.EntityId == entityId &&
+                s.ViewerUserId == user.Id, ct);
+
+        ApplicationViewEvent ev;
+        if (summary != null)
+        {
+            if (cleanDoc != null) summary.DocumentNumber = cleanDoc;
+            if (cleanCustomer != null) summary.CustomerName = cleanCustomer;
+            if (cleanStatus != null) summary.LastProcessingStatus = cleanStatus;
+            summary.ViewerName = viewerName;
+            summary.ViewerRole = viewerRole;
+            summary.VisitCount += 1;
+            summary.LastViewedAtUtc = now;
+
+            if (isPortalCheck)
+            {
+                summary.PortalCheckCount += 1;
+                summary.LastPortalCheckedAtUtc = now;
+            }
+
+            ev = new ApplicationViewEvent
+            {
+                SummaryId = summary.Id,
+                ServiceType = canonicalService,
+                EntityId = entityId,
+                ViewerUserId = user.Id,
+                ViewerName = viewerName,
+                ViewerRole = viewerRole,
+                DocumentNumber = summary.DocumentNumber,
+                CustomerName = summary.CustomerName,
+                ProcessingStatusAtView = cleanStatus ?? summary.LastProcessingStatus,
+                EventType = eventType,
+                ViewedAtUtc = now
+            };
+        }
+        else
+        {
+            summary = new ApplicationViewSummary
+            {
+                ServiceType = canonicalService,
+                EntityId = entityId,
+                DocumentNumber = cleanDoc,
+                CustomerName = cleanCustomer,
+                LastProcessingStatus = cleanStatus,
+                ViewerUserId = user.Id,
+                ViewerName = viewerName,
+                ViewerRole = viewerRole,
+                VisitCount = 1,
+                PortalCheckCount = isPortalCheck ? 1 : 0,
+                FirstViewedAtUtc = now,
+                LastViewedAtUtc = now,
+                LastPortalCheckedAtUtc = isPortalCheck ? now : null
+            };
+
+            ev = new ApplicationViewEvent
+            {
+                Summary = summary,
+                ServiceType = canonicalService,
+                EntityId = entityId,
+                ViewerUserId = user.Id,
+                ViewerName = viewerName,
+                ViewerRole = viewerRole,
+                DocumentNumber = cleanDoc,
+                CustomerName = cleanCustomer,
+                ProcessingStatusAtView = cleanStatus,
+                EventType = eventType,
+                ViewedAtUtc = now
+            };
+
+            _db.ApplicationViewSummaries.Add(summary);
+        }
+
+        _db.ApplicationViewEvents.Add(ev);
+        await _db.SaveChangesAsync(ct);
+
+        return (summary, ev);
     }
 
     private async Task<IReadOnlyCollection<long>> ResolveMatchingPassportVisaIdsAsync(
@@ -647,6 +741,28 @@ public sealed class ViewHistoryService : IViewHistoryService
             "accounts" => "Accounts",
             "admin" => "Admin",
             _ => role.Trim()
+        };
+    }
+
+    private static string? NormalizeEventTypeFilter(string? eventType)
+    {
+        if (string.IsNullOrWhiteSpace(eventType) ||
+            string.Equals(eventType, "All", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return eventType.Trim().ToLowerInvariant().Replace("_", "").Replace(" ", "") switch
+        {
+            "pageview" => "PageView",
+            "portalcheck" or "govtportalcheck" or "govtportalprocessing" => "PortalCheck",
+            "approved" or "approve" => "Approved",
+            "rejected" or "reject" => "Rejected",
+            "operatorworkcomplete" or "operatorcomplete" => "OperatorWorkComplete",
+            "docupdaterequested" or "documentupdaterequested" => "DocUpdateRequested",
+            "completed" or "complete" => "Completed",
+            "cancelled" or "cancel" => "Cancelled",
+            _ => eventType.Trim()
         };
     }
 

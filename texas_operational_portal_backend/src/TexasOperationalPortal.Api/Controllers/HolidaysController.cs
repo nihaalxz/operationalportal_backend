@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using TexasOperationalPortal.Application.Common.Interfaces;
 using TexasOperationalPortal.Application.Features.Holidays;
+using TexasOperationalPortal.Application.Features.ViewHistory;
 using TexasOperationalPortal.Contracts.Common;
 using TexasOperationalPortal.Contracts.Bookings;
 
@@ -21,17 +22,20 @@ public sealed class HolidaysController : ControllerBase
     private readonly GetHolidayDetailsUseCase _getDetailsUseCase;
     private readonly ISalesOperationsClient _salesClient;
     private readonly TexasOperationalPortal.Application.Features.Assignments.IAssignmentService _assignmentService;
+    private readonly IViewHistoryService _viewHistoryService;
 
     public HolidaysController(
         GetHolidayQueueUseCase getQueueUseCase,
         GetHolidayDetailsUseCase getDetailsUseCase,
         ISalesOperationsClient salesClient,
-        TexasOperationalPortal.Application.Features.Assignments.IAssignmentService assignmentService)
+        TexasOperationalPortal.Application.Features.Assignments.IAssignmentService assignmentService,
+        IViewHistoryService viewHistoryService)
     {
         _getQueueUseCase = getQueueUseCase;
         _getDetailsUseCase = getDetailsUseCase;
         _salesClient = salesClient;
         _assignmentService = assignmentService;
+        _viewHistoryService = viewHistoryService;
     }
 
     [HttpGet]
@@ -108,15 +112,22 @@ public sealed class HolidaysController : ControllerBase
         if (!body.TryGetValue("status", out var status) || string.IsNullOrWhiteSpace(status))
             return BadRequest("status is required.");
 
+        var userId = GetCurrentUserId();
         var success = await _salesClient.UpdateHolidayStatusAsync(
-            id, status, GetCurrentUserId(), ct);
+            id, status, userId, ct);
 
         if (success)
         {
             var st = status.ToLower();
             if (st == "completed" || st == "rejected" || st == "cancelled")
             {
-                await _assignmentService.CompleteOperationAsync("Holiday", id, GetCurrentUserId(), ct);
+                await _assignmentService.CompleteOperationAsync("Holiday", id, userId, ct);
+                try
+                {
+                    var eventType = st == "completed" ? "Completed" : st == "rejected" ? "Rejected" : "Cancelled";
+                    await _viewHistoryService.RecordActionAsync(userId, "Holiday", id, eventType, processingStatus: status, ct: ct);
+                }
+                catch { }
             }
             return Ok();
         }

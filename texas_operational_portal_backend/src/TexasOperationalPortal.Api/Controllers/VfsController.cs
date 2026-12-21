@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasOperationalPortal.Application.Common.Interfaces;
+using TexasOperationalPortal.Application.Features.ViewHistory;
 using TexasOperationalPortal.Application.Features.Vfs;
 using TexasOperationalPortal.Contracts.Common;
 using TexasOperationalPortal.Contracts.Bookings;
@@ -21,17 +22,20 @@ public sealed class VfsController : ControllerBase
     private readonly GetVfsDetailsUseCase _getDetailsUseCase;
     private readonly ISalesOperationsClient _salesClient;
     private readonly TexasOperationalPortal.Application.Features.Assignments.IAssignmentService _assignmentService;
+    private readonly IViewHistoryService _viewHistoryService;
 
     public VfsController(
         GetVfsQueueUseCase getQueueUseCase,
         GetVfsDetailsUseCase getDetailsUseCase,
         ISalesOperationsClient salesClient,
-        TexasOperationalPortal.Application.Features.Assignments.IAssignmentService assignmentService)
+        TexasOperationalPortal.Application.Features.Assignments.IAssignmentService assignmentService,
+        IViewHistoryService viewHistoryService)
     {
         _getQueueUseCase = getQueueUseCase;
         _getDetailsUseCase = getDetailsUseCase;
         _salesClient = salesClient;
         _assignmentService = assignmentService;
+        _viewHistoryService = viewHistoryService;
     }
 
     [HttpGet]
@@ -152,15 +156,22 @@ public sealed class VfsController : ControllerBase
             if (verifiedReceipt == null) return BadRequest("verifiedReceipt is required for completed status.");
         }
 
+        var userId = GetCurrentUserId();
         var success = await _salesClient.UpdateVfsStatusAsync(
-            id, status, MapFile(vfsDoc), MapFile(verifiedReceipt), MapFile(rejectedReceipt), GetCurrentUserId(), ct);
+            id, status, MapFile(vfsDoc), MapFile(verifiedReceipt), MapFile(rejectedReceipt), userId, ct);
 
         if (success)
         {
             var st = status.ToLower();
             if (st == "completed" || st == "rejected" || st == "cancelled")
             {
-                await _assignmentService.CompleteOperationAsync("VFS", id, GetCurrentUserId(), ct);
+                await _assignmentService.CompleteOperationAsync("VFS", id, userId, ct);
+                try
+                {
+                    var eventType = st == "completed" ? "Completed" : st == "rejected" ? "Rejected" : "Cancelled";
+                    await _viewHistoryService.RecordActionAsync(userId, "VFS", id, eventType, processingStatus: status, ct: ct);
+                }
+                catch { }
             }
             return Ok();
         }

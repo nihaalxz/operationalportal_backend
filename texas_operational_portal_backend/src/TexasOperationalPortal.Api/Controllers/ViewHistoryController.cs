@@ -89,6 +89,7 @@ public sealed class ViewHistoryController : ControllerBase
         [FromQuery] string? search = null,
         [FromQuery] DateTime? fromDate = null,
         [FromQuery] DateTime? toDate = null,
+        [FromQuery] string? eventType = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 25,
         CancellationToken ct = default)
@@ -99,7 +100,7 @@ public sealed class ViewHistoryController : ControllerBase
         }
 
         var result = await _viewHistoryService.GetTimelineEventsAsync(
-            new ViewHistoryQueryFilter(serviceType, role, viewerUserId, search, fromDate, toDate, "lastVisitedDesc", page, pageSize),
+            new ViewHistoryQueryFilter(serviceType, role, viewerUserId, search, fromDate, toDate, "lastVisitedDesc", page, pageSize, eventType),
             ct);
         return Ok(result);
     }
