@@ -33,6 +33,11 @@ public sealed record MarkVisaGovtPortalProcessingResult(
     int StatusCode,
     string? Message);
 
+public sealed record MarkVisaPrintedResult(
+    bool Success,
+    int StatusCode,
+    string? Message);
+
 public sealed record BatchProcessingStatusLookupItem(
     string ServiceType,
     long EntityId);
@@ -79,6 +84,7 @@ public interface ISalesOperationsClient
     Task<bool> RequestVisaDocumentUpdateAsync(long id, string note, long processedBy, CancellationToken ct);
     Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
     Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
+    Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default);
     Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct);
     Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct);
 

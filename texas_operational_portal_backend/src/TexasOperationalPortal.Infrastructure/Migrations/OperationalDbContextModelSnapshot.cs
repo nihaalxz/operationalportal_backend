@@ -22,6 +22,385 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaAgentAction", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ActionType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long?>("ApplicantId")
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal>("ConfidenceScore")
+                        .HasPrecision(5, 4)
+                        .HasColumnType("decimal(5,4)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long>("EntityId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("PreviousValue")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("ProposedValue")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("ReviewRemarks")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("ReviewedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long?>("ReviewedByUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<long>("RunId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ServiceType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("Visa");
+
+                    b.Property<long?>("SourceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)")
+                        .HasDefaultValue("Pending");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("IX_VisaAgentActions_IdempotencyKey");
+
+                    b.HasIndex("RunId");
+
+                    b.HasIndex("SourceId");
+
+                    b.HasIndex("Status", "CreatedAtUtc")
+                        .HasDatabaseName("IX_VisaAgentActions_Status_CreatedAtUtc");
+
+                    b.HasIndex("ServiceType", "EntityId", "ApplicantId")
+                        .HasDatabaseName("IX_VisaAgentActions_Service_Entity_Applicant");
+
+                    b.ToTable("visa_agent_actions", (string)null);
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaAgentRun", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long?>("DurationMs")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ErrorSummary")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<int>("FailedCount")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ProcessedCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RunType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime>("StartedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)")
+                        .HasDefaultValue("Running");
+
+                    b.Property<int>("SuccessfulCount")
+                        .HasColumnType("int");
+
+                    b.Property<long?>("TriggeredByUserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CorrelationId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_VisaAgentRuns_CorrelationId");
+
+                    b.HasIndex("StartedAtUtc")
+                        .HasDatabaseName("IX_VisaAgentRuns_StartedAtUtc");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_VisaAgentRuns_Status");
+
+                    b.ToTable("visa_agent_runs", (string)null);
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaAgentSource", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("DedupKey")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("ErrorSummary")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("ExternalAttachmentId")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("ExternalMessageId")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<long?>("MailboxAccountId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime?>("ProcessedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ProcessingStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)")
+                        .HasDefaultValue("Received");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("RetryCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DedupKey")
+                        .IsUnique()
+                        .HasDatabaseName("IX_VisaAgentSources_DedupKey");
+
+                    b.HasIndex("ProcessingStatus", "ReceivedAtUtc")
+                        .HasDatabaseName("IX_VisaAgentSources_ProcessingStatus_ReceivedAtUtc");
+
+                    b.HasIndex("SourceType", "MailboxAccountId", "ExternalMessageId", "ExternalAttachmentId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_VisaAgentSources_MailboxMessageDedup")
+                        .HasFilter("[ExternalMessageId] IS NOT NULL");
+
+                    b.ToTable("visa_agent_sources", (string)null);
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaMonitoringState", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<long?>("ApplicantId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("ConsecutiveFailures")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<long>("EntityId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("GovernmentStatus")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("GovernmentStatusSource")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime?>("LastAttemptAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("LastSuccessfulCheckAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("MonitoringEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("NextCheckAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("RequiresManualReview")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("ServiceType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("Visa");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MonitoringEnabled", "NextCheckAtUtc")
+                        .HasDatabaseName("IX_VisaMonitoringStates_Monitoring_NextCheck");
+
+                    b.HasIndex("ServiceType", "EntityId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_VisaMonitoringStates_Service_Entity_AppLevel")
+                        .HasFilter("[ApplicantId] IS NULL");
+
+                    b.HasIndex("ServiceType", "EntityId", "ApplicantId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_VisaMonitoringStates_Service_Entity_ApplicantLevel")
+                        .HasFilter("[ApplicantId] IS NOT NULL");
+
+                    b.ToTable("visa_monitoring_states", (string)null);
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaStatusHistory", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<long?>("ApplicantId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long>("EntityId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Remarks")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("ServiceType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("Visa");
+
+                    b.Property<long?>("SourceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("VerificationStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)")
+                        .HasDefaultValue("Unverified");
+
+                    b.Property<DateTime?>("VerifiedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long?>("VerifiedByUserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SourceId");
+
+                    b.HasIndex("ServiceType", "EntityId", "ApplicantId")
+                        .HasDatabaseName("IX_VisaStatusHistory_Service_Entity_Applicant");
+
+                    b.HasIndex("ServiceType", "EntityId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_VisaStatusHistory_Service_Entity_CreatedAt");
+
+                    b.ToTable("visa_status_history", (string)null);
+                });
+
             modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewEvent", b =>
                 {
                     b.Property<long>("Id")
@@ -605,6 +984,34 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
                     b.ToTable("WorkloadLimits");
                 });
 
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaAgentAction", b =>
+                {
+                    b.HasOne("TexasOperationalPortal.Domain.Entities.AiVisaAgentRun", "Run")
+                        .WithMany("Actions")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("TexasOperationalPortal.Domain.Entities.AiVisaAgentSource", "Source")
+                        .WithMany()
+                        .HasForeignKey("SourceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Run");
+
+                    b.Navigation("Source");
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaStatusHistory", b =>
+                {
+                    b.HasOne("TexasOperationalPortal.Domain.Entities.AiVisaAgentSource", "Source")
+                        .WithMany()
+                        .HasForeignKey("SourceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Source");
+                });
+
             modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewEvent", b =>
                 {
                     b.HasOne("TexasOperationalPortal.Domain.Entities.ApplicationViewSummary", "Summary")
@@ -706,6 +1113,11 @@ namespace TexasOperationalPortal.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.AiVisaAgentRun", b =>
+                {
+                    b.Navigation("Actions");
                 });
 
             modelBuilder.Entity("TexasOperationalPortal.Domain.Entities.ApplicationViewSummary", b =>

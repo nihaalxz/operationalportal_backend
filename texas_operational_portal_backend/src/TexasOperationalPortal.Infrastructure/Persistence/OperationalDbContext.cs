@@ -6,9 +6,13 @@ using TexasOperationalPortal.Domain.Entities;
 
 namespace TexasOperationalPortal.Infrastructure.Persistence;
 
-public sealed class OperationalDbContext : DbContext, IOperationalDbContext
+public class OperationalDbContext : DbContext, IOperationalDbContext
 {
     public OperationalDbContext(DbContextOptions<OperationalDbContext> options) : base(options)
+    {
+    }
+
+    protected OperationalDbContext(DbContextOptions options) : base(options)
     {
     }
 
@@ -22,6 +26,11 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
     public DbSet<UserEmailAccount> UserEmailAccounts { get; set; } = null!;
     public DbSet<ApplicationViewSummary> ApplicationViewSummaries { get; set; } = null!;
     public DbSet<ApplicationViewEvent> ApplicationViewEvents { get; set; } = null!;
+    public DbSet<AiVisaAgentRun> VisaAgentRuns { get; set; } = null!;
+    public DbSet<AiVisaAgentAction> VisaAgentActions { get; set; } = null!;
+    public DbSet<AiVisaAgentSource> VisaAgentSources { get; set; } = null!;
+    public DbSet<AiVisaStatusHistory> VisaStatusHistories { get; set; } = null!;
+    public DbSet<AiVisaMonitoringState> VisaMonitoringStates { get; set; } = null!;
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
@@ -205,6 +214,120 @@ public sealed class OperationalDbContext : DbContext, IOperationalDbContext
                   .WithMany(s => s.Events)
                   .HasForeignKey(e => e.SummaryId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AiVisaAgentRun>(entity =>
+        {
+            entity.ToTable("visa_agent_runs");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.RunType).IsRequired().HasMaxLength(50);
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(32).HasDefaultValue("Running");
+            entity.Property(e => e.ErrorSummary).HasMaxLength(1000);
+            entity.Property(e => e.CorrelationId).IsRequired().HasMaxLength(64);
+
+            entity.HasIndex(e => e.StartedAtUtc).HasDatabaseName("IX_VisaAgentRuns_StartedAtUtc");
+            entity.HasIndex(e => e.Status).HasDatabaseName("IX_VisaAgentRuns_Status");
+            entity.HasIndex(e => e.CorrelationId).IsUnique().HasDatabaseName("IX_VisaAgentRuns_CorrelationId");
+        });
+
+        modelBuilder.Entity<AiVisaAgentSource>(entity =>
+        {
+            entity.ToTable("visa_agent_sources");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.SourceType).IsRequired().HasMaxLength(40);
+            entity.Property(e => e.ExternalMessageId).HasMaxLength(255);
+            entity.Property(e => e.ExternalAttachmentId).HasMaxLength(255);
+            entity.Property(e => e.ContentHash).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.DedupKey).IsRequired().HasMaxLength(256);
+            entity.Property(e => e.ProcessingStatus).IsRequired().HasMaxLength(32).HasDefaultValue("Received");
+            entity.Property(e => e.ErrorSummary).HasMaxLength(1000);
+
+            entity.HasIndex(e => e.DedupKey).IsUnique().HasDatabaseName("IX_VisaAgentSources_DedupKey");
+            entity.HasIndex(e => new { e.SourceType, e.MailboxAccountId, e.ExternalMessageId, e.ExternalAttachmentId })
+                  .IsUnique()
+                  .HasFilter("[ExternalMessageId] IS NOT NULL")
+                  .HasDatabaseName("IX_VisaAgentSources_MailboxMessageDedup");
+            entity.HasIndex(e => new { e.ProcessingStatus, e.ReceivedAtUtc })
+                  .HasDatabaseName("IX_VisaAgentSources_ProcessingStatus_ReceivedAtUtc");
+        });
+
+        modelBuilder.Entity<AiVisaAgentAction>(entity =>
+        {
+            entity.ToTable("visa_agent_actions");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ServiceType).IsRequired().HasMaxLength(30).HasDefaultValue("Visa");
+            entity.Property(e => e.ActionType).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.ProposedValue).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.PreviousValue).HasMaxLength(200);
+            entity.Property(e => e.ConfidenceScore).HasPrecision(5, 4);
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(32).HasDefaultValue("Pending");
+            entity.Property(e => e.ReviewRemarks).HasMaxLength(500);
+            entity.Property(e => e.IdempotencyKey).IsRequired().HasMaxLength(128);
+            entity.Property(e => e.RowVersion).IsRowVersion();
+
+            entity.HasIndex(e => e.IdempotencyKey).IsUnique().HasDatabaseName("IX_VisaAgentActions_IdempotencyKey");
+            entity.HasIndex(e => new { e.ServiceType, e.EntityId, e.ApplicantId })
+                  .HasDatabaseName("IX_VisaAgentActions_Service_Entity_Applicant");
+            entity.HasIndex(e => new { e.Status, e.CreatedAtUtc })
+                  .HasDatabaseName("IX_VisaAgentActions_Status_CreatedAtUtc");
+
+            entity.HasOne(e => e.Run)
+                  .WithMany(r => r.Actions)
+                  .HasForeignKey(e => e.RunId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.Source)
+                  .WithMany()
+                  .HasForeignKey(e => e.SourceId)
+                  .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AiVisaStatusHistory>(entity =>
+        {
+            entity.ToTable("visa_status_history");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ServiceType).IsRequired().HasMaxLength(30).HasDefaultValue("Visa");
+            entity.Property(e => e.PreviousStatus).HasMaxLength(64);
+            entity.Property(e => e.NewStatus).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.SourceType).IsRequired().HasMaxLength(40);
+            entity.Property(e => e.VerificationStatus).IsRequired().HasMaxLength(32).HasDefaultValue("Unverified");
+            entity.Property(e => e.Remarks).HasMaxLength(500);
+
+            entity.HasIndex(e => new { e.ServiceType, e.EntityId, e.CreatedAtUtc })
+                  .HasDatabaseName("IX_VisaStatusHistory_Service_Entity_CreatedAt");
+            entity.HasIndex(e => new { e.ServiceType, e.EntityId, e.ApplicantId })
+                  .HasDatabaseName("IX_VisaStatusHistory_Service_Entity_Applicant");
+
+            entity.HasOne(e => e.Source)
+                  .WithMany()
+                  .HasForeignKey(e => e.SourceId)
+                  .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AiVisaMonitoringState>(entity =>
+        {
+            entity.ToTable("visa_monitoring_states");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ServiceType).IsRequired().HasMaxLength(30).HasDefaultValue("Visa");
+            entity.Property(e => e.GovernmentStatus).HasMaxLength(64);
+            entity.Property(e => e.GovernmentStatusSource).HasMaxLength(64);
+            entity.Property(e => e.MonitoringEnabled).HasDefaultValue(false);
+            entity.Property(e => e.RequiresManualReview).HasDefaultValue(false);
+            entity.Property(e => e.ConsecutiveFailures).HasDefaultValue(0);
+            entity.Property(e => e.RowVersion).IsRowVersion();
+
+            entity.HasIndex(e => new { e.ServiceType, e.EntityId })
+                  .IsUnique()
+                  .HasFilter("[ApplicantId] IS NULL")
+                  .HasDatabaseName("IX_VisaMonitoringStates_Service_Entity_AppLevel");
+
+            entity.HasIndex(e => new { e.ServiceType, e.EntityId, e.ApplicantId })
+                  .IsUnique()
+                  .HasFilter("[ApplicantId] IS NOT NULL")
+                  .HasDatabaseName("IX_VisaMonitoringStates_Service_Entity_ApplicantLevel");
+
+            entity.HasIndex(e => new { e.MonitoringEnabled, e.NextCheckAtUtc })
+                  .HasDatabaseName("IX_VisaMonitoringStates_Monitoring_NextCheck");
         });
 
         base.OnModelCreating(modelBuilder);

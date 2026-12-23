@@ -17,6 +17,11 @@ public interface IOperationalDbContext
     DbSet<UserEmailAccount> UserEmailAccounts { get; }
     DbSet<ApplicationViewSummary> ApplicationViewSummaries { get; }
     DbSet<ApplicationViewEvent> ApplicationViewEvents { get; }
+    DbSet<AiVisaAgentRun> VisaAgentRuns { get; }
+    DbSet<AiVisaAgentAction> VisaAgentActions { get; }
+    DbSet<AiVisaAgentSource> VisaAgentSources { get; }
+    DbSet<AiVisaStatusHistory> VisaStatusHistories { get; }
+    DbSet<AiVisaMonitoringState> VisaMonitoringStates { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }
