@@ -164,6 +164,7 @@ public class VisaAgentEndpointsTests : IClassFixture<OperationalApiTestFactory>,
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/visa-agent/health")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/visa-agent/statistics")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/visa-agent/runs")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/visa-agent/portal-sync/visas")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync("/api/visa-agent/test-connection", null)).StatusCode);
 
         var alphaSummaryRes = await _client.GetAsync("/api/visa-agent/visas/101/summary");
@@ -315,5 +316,119 @@ public class VisaAgentEndpointsTests : IClassFixture<OperationalApiTestFactory>,
         Assert.NotNull(aiBody);
         Assert.False(aiBody!.AiUsed); // disabled by default
         Assert.Empty(_factory.SqlSpy.Snapshot());
+    }
+
+    [Fact]
+    public async Task SystemTrackedVisas_AdminOnly_ListsAndFiltersBahrainVisasAcrossSalesmen()
+    {
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OperationalDbContext>();
+            await EnsureUserAsync(db, "Ops Admin", "ops.admin@texasconnect.site", UserType.Admin, "[\"visas\",\"vfs\",\"holidays\",\"manage_users\"]");
+            db.VisaMonitoringStates.Add(new AiVisaMonitoringState
+            {
+                ServiceType = "Visa",
+                EntityId = 102,
+                ApplicantId = null,
+                GovernmentStatus = "Printed",
+                GovernmentStatusSource = "Bahrain eVisa AI Check",
+                MonitoringEnabled = false,
+                LastAttemptAtUtc = DateTime.UtcNow.AddMinutes(-10),
+                LastSuccessfulCheckAtUtc = DateTime.UtcNow.AddMinutes(-10)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _factory.SalesClientMock
+            .Setup(c => c.GetVisaApplicationsAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int p, int ps, string? status, string? search, CancellationToken _) =>
+            {
+                if (p > 1) return PagedResponse<VisaApplicationSummaryResponse>.Create(new List<VisaApplicationSummaryResponse>(), 0, p, ps);
+
+                if (string.Equals(status, "approved", StringComparison.OrdinalIgnoreCase))
+                {
+                    return PagedResponse<VisaApplicationSummaryResponse>.Create(new List<VisaApplicationSummaryResponse>
+                    {
+                        new()
+                        {
+                            Id = 101,
+                            DocumentNumber = "TXSVISA-101",
+                            HeadName = "Head Alpha",
+                            SalesmanName = "Salesman One",
+                            VisaPackName = "Bahrain 14 Days",
+                            CountryName = "Bahrain",
+                            ApplicantNames = "Ahmed Ali",
+                            ApplicantCount = 1,
+                            GovtTrackingId = "BH2026101",
+                            ClientType = "customer",
+                            ProcessingStatus = "Approved",
+                            PaymentStatus = "Paid"
+                        },
+                        new()
+                        {
+                            Id = 103,
+                            DocumentNumber = "TXSVISA-103",
+                            HeadName = "Head UAE",
+                            SalesmanName = "Salesman Two",
+                            VisaPackName = "UAE 30 Days",
+                            CountryName = "United Arab Emirates",
+                            ClientType = "customer",
+                            ProcessingStatus = "Approved",
+                            PaymentStatus = "Paid"
+                        }
+                    }, 2, 1, ps);
+                }
+
+                if (string.Equals(status, "printed", StringComparison.OrdinalIgnoreCase))
+                {
+                    return PagedResponse<VisaApplicationSummaryResponse>.Create(new List<VisaApplicationSummaryResponse>
+                    {
+                        new()
+                        {
+                            Id = 102,
+                            DocumentNumber = "TXSVISA-102",
+                            HeadName = "Head Beta",
+                            SalesmanName = "Salesman Two",
+                            VisaPackName = "Bahrain 2 Weeks",
+                            CountryName = "Bahrain",
+                            ApplicantNames = "Kashim Ansari",
+                            ApplicantCount = 1,
+                            GovtTrackingId = "9542229",
+                            ClientType = "customer",
+                            ProcessingStatus = "Printed",
+                            PaymentStatus = "Paid"
+                        }
+                    }, 1, 1, ps);
+                }
+
+                return PagedResponse<VisaApplicationSummaryResponse>.Create(new List<VisaApplicationSummaryResponse>(), 0, 1, ps);
+            });
+
+        var adminToken = await LoginAndGetTokenAsync("ops.admin@texasconnect.site", "Operator@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        var allRes = await _client.GetAsync("/api/visa-agent/portal-sync/visas?filter=all");
+        Assert.Equal(HttpStatusCode.OK, allRes.StatusCode);
+        var allPayload = await allRes.Content.ReadFromJsonAsync<SystemTrackedVisaListResponse>();
+        Assert.NotNull(allPayload);
+        Assert.Equal(2, allPayload!.Counts.TotalBahrainCount);
+        Assert.Equal(1, allPayload.Counts.AwaitingPrintCount);
+        Assert.Equal(1, allPayload.Counts.PrintedCount);
+        Assert.Equal(1, allPayload.Counts.DueNowCount);
+        Assert.Equal(2, allPayload.Items.Count);
+        Assert.DoesNotContain(allPayload.Items, i => i.EntityId == 103);
+
+        var approvedRow = Assert.Single(allPayload.Items, i => i.EntityId == 101);
+        Assert.Equal("Operator Alpha", approvedRow.AssignedOperatorName);
+        Assert.Equal("Salesman One", approvedRow.SalesmanName);
+        Assert.True(approvedRow.IsDueNow);
+
+        var printedRes = await _client.GetAsync("/api/visa-agent/portal-sync/visas?filter=printed&search=Kashim");
+        Assert.Equal(HttpStatusCode.OK, printedRes.StatusCode);
+        var printedPayload = await printedRes.Content.ReadFromJsonAsync<SystemTrackedVisaListResponse>();
+        var printedRow = Assert.Single(printedPayload!.Items);
+        Assert.Equal(102, printedRow.EntityId);
+        Assert.Equal("Printed", printedRow.GovernmentStatus);
+        Assert.False(printedRow.IsDueNow);
     }
 }

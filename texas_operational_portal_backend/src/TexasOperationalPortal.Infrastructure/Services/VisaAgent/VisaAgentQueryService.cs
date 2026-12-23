@@ -392,6 +392,208 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
         return PagedResponse<VisaStatusHistoryItemDto>.Create(items, total, page, pageSize);
     }
 
+    public async Task<SystemTrackedVisaListResponse> GetSystemTrackedVisasAsync(
+        string? filter = null,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        var nowUtc = DateTime.UtcNow;
+
+        var rawById = new Dictionary<long, VisaApplicationSummaryResponse>();
+        var trackedStatuses = new[]
+        {
+            "operator work complete",
+            "govt portal processing",
+            "approved",
+            "printed",
+            "reject pending",
+            "rejected"
+        };
+
+        foreach (var statusQuery in trackedStatuses)
+        {
+            for (int p = 1; p <= 5; p++)
+            {
+                var paged = await _salesClient.GetVisaApplicationsAsync(p, 200, statusQuery, null, ct);
+                if (paged?.Items == null || paged.Items.Count == 0) break;
+
+                foreach (var item in paged.Items)
+                {
+                    if (item.IsDealClosed) continue;
+                    if (!VisaPortalSyncService.IsBahrainVisa(item.CountryName, item.Country, item.VisaPackName)) continue;
+                    rawById[item.Id] = item;
+                }
+
+                if (p >= paged.TotalPages) break;
+            }
+        }
+
+        if (rawById.Count == 0)
+        {
+            return new SystemTrackedVisaListResponse(
+                Array.Empty<SystemTrackedVisaItemDto>(),
+                0,
+                page,
+                pageSize,
+                0,
+                new SystemTrackedVisaCountsDto(0, 0, 0, 0, 0, 0, 0));
+        }
+
+        var ids = rawById.Keys.ToList();
+        var states = await _db.VisaMonitoringStates
+            .AsNoTracking()
+            .Where(m => m.ServiceType == "Visa" && m.ApplicantId == null && ids.Contains(m.EntityId))
+            .ToDictionaryAsync(m => m.EntityId, ct);
+
+        var assignments = await _db.OperationalAssignments
+            .AsNoTracking()
+            .Where(a => a.EntityType == "Visa" && ids.Contains(a.EntityId))
+            .Join(
+                _db.Users.AsNoTracking(),
+                a => a.AssignedToUserId,
+                u => u.Id,
+                (a, u) => new { a.EntityId, OperatorName = u.Name })
+            .ToListAsync(ct);
+
+        var operatorByEntityId = assignments
+            .GroupBy(x => x.EntityId)
+            .ToDictionary(g => g.Key, g => g.First().OperatorName);
+
+        static string Norm(string? s) => (s ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        static DateTime? AsUtc(DateTime? dt) => dt.HasValue ? DateTime.SpecifyKind(dt.Value, DateTimeKind.Utc) : null;
+
+        var rows = new List<SystemTrackedVisaItemDto>(rawById.Count);
+        foreach (var item in rawById.Values)
+        {
+            states.TryGetValue(item.Id, out var mon);
+            operatorByEntityId.TryGetValue(item.Id, out var assignedOperator);
+
+            var normProc = Norm(item.ProcessingStatus);
+            var govStatus = !string.IsNullOrWhiteSpace(mon?.GovernmentStatus)
+                ? mon!.GovernmentStatus!
+                : (normProc == "printed" ? "Printed" : "Unknown");
+            var normGov = Norm(govStatus);
+
+            bool inActivePollStage = normProc is "operator work complete" or "govt portal processing" or "approved";
+            bool isPrinted = normProc == "printed" || normGov == "printed";
+            bool isDueNow = !item.OperationClosed
+                && !item.IsDealClosed
+                && inActivePollStage
+                && !isPrinted
+                && (mon?.NextCheckAtUtc == null || DateTime.SpecifyKind(mon.NextCheckAtUtc.Value, DateTimeKind.Utc) <= nowUtc);
+
+            var applicantDisplay = !string.IsNullOrWhiteSpace(item.ApplicantNames)
+                ? item.ApplicantNames
+                : (!string.IsNullOrWhiteSpace(item.ApplicantFirstNames) ? item.ApplicantFirstNames : item.ApplicantFirstName);
+            var govtRef = !string.IsNullOrWhiteSpace(item.GovtTrackingId) ? item.GovtTrackingId : item.GovtId;
+
+            rows.Add(new SystemTrackedVisaItemDto(
+                EntityId: item.Id,
+                DocumentNumber: item.DocumentNumber,
+                SalesmanName: item.SalesmanName,
+                HeadName: item.HeadName,
+                VisaPackName: item.VisaPackName,
+                ApplicantNames: applicantDisplay,
+                ApplicantCount: item.ApplicantCount,
+                GovtTrackingId: govtRef,
+                ProcessingStatus: item.ProcessingStatus ?? string.Empty,
+                PaymentStatus: item.PaymentStatus ?? string.Empty,
+                GovernmentStatus: govStatus,
+                GovernmentStatusSource: mon?.GovernmentStatusSource,
+                AssignedOperatorName: assignedOperator,
+                MonitoringEnabled: mon?.MonitoringEnabled ?? false,
+                RequiresManualReview: mon?.RequiresManualReview ?? false,
+                ConsecutiveFailures: mon?.ConsecutiveFailures ?? 0,
+                IsDueNow: isDueNow,
+                LastAttemptAtUtc: AsUtc(mon?.LastAttemptAtUtc),
+                LastSuccessfulCheckAtUtc: AsUtc(mon?.LastSuccessfulCheckAtUtc),
+                NextCheckAtUtc: AsUtc(mon?.NextCheckAtUtc),
+                CreatedAtUtc: AsUtc(item.CreatedAt)
+            ));
+        }
+
+        var counts = new SystemTrackedVisaCountsDto(
+            TotalBahrainCount: rows.Count,
+            DueNowCount: rows.Count(r => r.IsDueNow),
+            MonitoringActiveCount: rows.Count(r =>
+            {
+                var p = Norm(r.ProcessingStatus);
+                var g = Norm(r.GovernmentStatus);
+                return p is "operator work complete" or "govt portal processing" or "approved" && g != "printed";
+            }),
+            AwaitingPrintCount: rows.Count(r => Norm(r.ProcessingStatus) == "approved"),
+            PrintedCount: rows.Count(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
+            RejectedCount: rows.Count(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
+            ManualReviewCount: rows.Count(r => r.RequiresManualReview || r.ConsecutiveFailures > 0)
+        );
+
+        IEnumerable<SystemTrackedVisaItemDto> filtered = rows;
+        var normFilter = Norm(filter);
+        if (!string.IsNullOrWhiteSpace(normFilter) && normFilter != "all")
+        {
+            filtered = normFilter switch
+            {
+                "due" => filtered.Where(r => r.IsDueNow),
+                "monitoring" => filtered.Where(r =>
+                {
+                    var p = Norm(r.ProcessingStatus);
+                    var g = Norm(r.GovernmentStatus);
+                    return p is "operator work complete" or "govt portal processing" or "approved" && g != "printed";
+                }),
+                "approved" => filtered.Where(r => Norm(r.ProcessingStatus) == "approved"),
+                "printed" => filtered.Where(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
+                "rejected" => filtered.Where(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
+                "failed" or "manualreview" => filtered.Where(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
+                _ => filtered
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            static bool Match(string? val, string needle) =>
+                !string.IsNullOrWhiteSpace(val) && val.Contains(needle, StringComparison.OrdinalIgnoreCase);
+
+            filtered = filtered.Where(r =>
+                Match(r.DocumentNumber, term) ||
+                Match(r.ApplicantNames, term) ||
+                Match(r.HeadName, term) ||
+                Match(r.SalesmanName, term) ||
+                Match(r.GovtTrackingId, term) ||
+                Match(r.AssignedOperatorName, term) ||
+                Match(r.VisaPackName, term) ||
+                r.EntityId.ToString().Contains(term, StringComparison.Ordinal));
+        }
+
+        var ordered = filtered
+            .OrderByDescending(r => r.IsDueNow)
+            .ThenByDescending(r => r.RequiresManualReview || r.ConsecutiveFailures > 0)
+            .ThenByDescending(r => Norm(r.ProcessingStatus) == "approved")
+            .ThenByDescending(r => r.LastAttemptAtUtc ?? DateTime.MinValue)
+            .ThenByDescending(r => r.CreatedAtUtc ?? DateTime.MinValue)
+            .ThenByDescending(r => r.EntityId)
+            .ToList();
+
+        var totalCount = ordered.Count;
+        var totalPages = totalCount == 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);
+        var pagedItems = ordered
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToList();
+
+        return new SystemTrackedVisaListResponse(
+            pagedItems,
+            totalCount,
+            page,
+            pageSize,
+            totalPages,
+            counts);
+    }
+
     private async Task<List<long>> GetOwnedVisaEntityIdsAsync(long currentUserId, CancellationToken ct)
     {
         return await _db.OperationalAssignments

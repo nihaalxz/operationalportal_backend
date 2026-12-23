@@ -165,3 +165,46 @@ public sealed record VisaAiInterpretationResult(
     IReadOnlyList<string> MissingRequirements,
     string? FailureReason = null
 );
+
+public sealed record SystemTrackedVisaCountsDto(
+    int TotalBahrainCount,
+    int DueNowCount,
+    int MonitoringActiveCount,
+    int AwaitingPrintCount,
+    int PrintedCount,
+    int RejectedCount,
+    int ManualReviewCount
+);
+
+public sealed record SystemTrackedVisaItemDto(
+    long EntityId,
+    string? DocumentNumber,
+    string? SalesmanName,
+    string? HeadName,
+    string? VisaPackName,
+    string? ApplicantNames,
+    int ApplicantCount,
+    string? GovtTrackingId,
+    string ProcessingStatus,
+    string PaymentStatus,
+    string GovernmentStatus,
+    string? GovernmentStatusSource,
+    string? AssignedOperatorName,
+    bool MonitoringEnabled,
+    bool RequiresManualReview,
+    int ConsecutiveFailures,
+    bool IsDueNow,
+    DateTime? LastAttemptAtUtc,
+    DateTime? LastSuccessfulCheckAtUtc,
+    DateTime? NextCheckAtUtc,
+    DateTime? CreatedAtUtc
+);
+
+public sealed record SystemTrackedVisaListResponse(
+    IReadOnlyList<SystemTrackedVisaItemDto> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages,
+    SystemTrackedVisaCountsDto Counts
+);

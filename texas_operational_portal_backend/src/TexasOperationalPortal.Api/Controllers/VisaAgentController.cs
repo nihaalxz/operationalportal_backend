@@ -172,6 +172,24 @@ public sealed class VisaAgentController : ControllerBase
         }
     }
 
+    [HttpGet("portal-sync/visas")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(SystemTrackedVisaListResponse), 200)]
+    [ProducesResponseType(400)]
+    public async Task<IActionResult> GetSystemTrackedVisas(
+        [FromQuery] string? filter = null,
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        if (page < 1 || pageSize is < 1 or > 100)
+            return BadRequest(new { message = "Invalid paging parameters." });
+
+        var res = await _queryService.GetSystemTrackedVisasAsync(filter, search, page, pageSize, ct);
+        return Ok(res);
+    }
+
     [HttpPost("portal-sync/run")]
     [Authorize(Roles = "Admin,Receptionist")]
     [ProducesResponseType(typeof(VisaPortalSyncBatchResult), 200)]

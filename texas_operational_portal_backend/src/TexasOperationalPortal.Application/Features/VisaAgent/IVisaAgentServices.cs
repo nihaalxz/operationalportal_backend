@@ -98,4 +98,11 @@ public interface IVisaAgentQueryService
         int page,
         int pageSize,
         CancellationToken ct = default);
+
+    Task<SystemTrackedVisaListResponse> GetSystemTrackedVisasAsync(
+        string? filter = null,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default);
 }
