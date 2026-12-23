@@ -7,8 +7,11 @@ using TexasOperationalPortal.Application.Features.Staff;
 using TexasOperationalPortal.Contracts.Staff;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using TexasOperationalPortal.Application.Common.Interfaces;
 
@@ -21,11 +24,25 @@ public sealed class StaffSyncController : ControllerBase
 {
     private readonly StaffSyncUseCase _syncUseCase;
     private readonly IOperationalDbContext _db;
+    private readonly IConfiguration? _config;
 
-    public StaffSyncController(StaffSyncUseCase syncUseCase, IOperationalDbContext db)
+    public StaffSyncController(StaffSyncUseCase syncUseCase, IOperationalDbContext db, IConfiguration? config = null)
     {
         _syncUseCase = syncUseCase;
         _db = db;
+        _config = config;
+    }
+
+    private bool IsAuthorizedSyncKey()
+    {
+        if (!Request.Headers.TryGetValue("X-SYNC-KEY", out var syncKeyHeader) || string.IsNullOrWhiteSpace(syncKeyHeader))
+            return false;
+
+        var expectedKey = _config?["StaffSync:SyncKey"] ?? "730f173df8e40c2284961c1b7e1333610f4158e2a2954fc3c2cfd908b43ffb5b";
+        var providedBytes = Encoding.UTF8.GetBytes(syncKeyHeader.ToString());
+        var expectedBytes = Encoding.UTF8.GetBytes(expectedKey);
+        return providedBytes.Length == expectedBytes.Length
+            && CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
     }
 
     [HttpPost("staff-sync")]
@@ -119,19 +136,32 @@ public sealed class StaffSyncController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> ToggleStaffStatus([FromRoute] long id, [FromBody] Dictionary<string, bool> body, CancellationToken ct)
     {
-        Request.Headers.TryGetValue("X-SYNC-KEY", out var syncKeyHeader);
-        if (string.IsNullOrWhiteSpace(syncKeyHeader))
+        if (!IsAuthorizedSyncKey())
             return Unauthorized();
 
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
         if (user == null) return NotFound(new { Message = "User not found in Operational Portal." });
 
-        if (body.TryGetValue("isActive", out var isActive))
+        if (!body.TryGetValue("isActive", out var isActive))
         {
-            user.IsActive = isActive;
-            user.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(ct);
+            return BadRequest(new { Message = "isActive flag is required." });
         }
+
+        user.IsActive = isActive;
+        user.UpdatedAt = DateTime.UtcNow;
+
+        if (!isActive)
+        {
+            var activeTokens = await _db.RefreshTokens
+                .Where(t => t.UserId == user.Id && !t.IsRevoked)
+                .ToListAsync(ct);
+            foreach (var token in activeTokens)
+            {
+                token.IsRevoked = true;
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
 
         return Ok(new { Message = $"Operational user status updated to {(user.IsActive ? "active" : "inactive")}." });
     }
@@ -140,19 +170,29 @@ public sealed class StaffSyncController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> ResetStaffPassword([FromRoute] long id, [FromBody] Dictionary<string, string> body, CancellationToken ct)
     {
-        Request.Headers.TryGetValue("X-SYNC-KEY", out var syncKeyHeader);
-        if (string.IsNullOrWhiteSpace(syncKeyHeader))
+        if (!IsAuthorizedSyncKey())
             return Unauthorized();
+
+        if (!body.TryGetValue("newPassword", out var newPassword) || string.IsNullOrWhiteSpace(newPassword) || newPassword.Trim().Length < 6)
+        {
+            return BadRequest(new { Message = "Password must be at least 6 characters long." });
+        }
 
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
         if (user == null) return NotFound(new { Message = "User not found in Operational Portal." });
 
-        if (body.TryGetValue("newPassword", out var newPassword) && !string.IsNullOrWhiteSpace(newPassword))
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword.Trim(), workFactor: 12);
+        user.UpdatedAt = DateTime.UtcNow;
+
+        var activeTokens = await _db.RefreshTokens
+            .Where(t => t.UserId == user.Id && !t.IsRevoked)
+            .ToListAsync(ct);
+        foreach (var token in activeTokens)
         {
-            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword, workFactor: 12);
-            user.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(ct);
+            token.IsRevoked = true;
         }
+
+        await _db.SaveChangesAsync(ct);
 
         return Ok(new { Message = "Operational user password reset successfully." });
     }
