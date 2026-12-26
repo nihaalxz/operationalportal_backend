@@ -238,4 +238,58 @@ public sealed class InternalVisaStatusProjectionTests
         Assert.True(StrictReadOnlySqlInterceptor.ContainsMutatingSql("ALTER TABLE [visa_agent_runs] ADD x INT"));
         Assert.False(StrictReadOnlySqlInterceptor.ContainsMutatingSql("SELECT [Id], [LastPortalCheckedAtUtc], [UpdatedAt] FROM [ApplicationViewSummaries] WHERE [EntityId] = @p0"));
     }
+
+    [Fact]
+    public async Task GetVisaStatusBatchAsync_ReturnsEarliestVerifiedApprovedTimestampAsApprovedAtUtc()
+    {
+        var (db, readDb) = CreateInMemoryDbs();
+        using var _ = db;
+        using var __ = readDb;
+
+        var initialApproved = new DateTime(2026, 12, 10, 9, 0, 0, DateTimeKind.Utc);
+        var laterRecheck = new DateTime(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc);
+
+        db.VisaMonitoringStates.Add(new AiVisaMonitoringState
+        {
+            ServiceType = "Visa",
+            EntityId = 777,
+            ApplicantId = null,
+            GovernmentStatus = "Approved",
+            GovernmentStatusSource = "Bahrain eVisa AI Check",
+            LastSuccessfulCheckAtUtc = laterRecheck,
+            MonitoringEnabled = true
+        });
+
+        db.VisaStatusHistories.AddRange(
+            new AiVisaStatusHistory
+            {
+                ServiceType = "Visa",
+                EntityId = 777,
+                NewStatus = "Approved",
+                SourceType = "BahrainPortal",
+                VerificationStatus = "Verified",
+                VerifiedAtUtc = laterRecheck,
+                CreatedAtUtc = laterRecheck
+            },
+            new AiVisaStatusHistory
+            {
+                ServiceType = "Visa",
+                EntityId = 777,
+                NewStatus = "Approved",
+                SourceType = "BahrainPortal",
+                VerificationStatus = "Verified",
+                VerifiedAtUtc = initialApproved,
+                CreatedAtUtc = initialApproved
+            });
+
+        await db.SaveChangesAsync();
+
+        var service = new InternalVisaStatusProjectionService(readDb);
+        var batch = await service.GetVisaStatusBatchAsync(new long[] { 777 });
+
+        var item = Assert.Single(batch);
+        Assert.Equal("Approved", item.GovernmentStatus);
+        Assert.Equal(laterRecheck, item.LastVerifiedGovernmentStatusUtc);
+        Assert.Equal(initialApproved, item.ApprovedAtUtc);
+    }
 }

@@ -188,11 +188,19 @@ public sealed class InternalVisaStatusProjectionService : IInternalVisaStatusPro
             .GroupBy(h => h.EntityId)
             .ToDictionary(g => g.Key, g => g.First());
 
+        var approvedMap = verifiedHistories
+            .Where(h => string.Equals(h.NewStatus, "Approved", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(h => h.EntityId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderBy(h => h.VerifiedAtUtc ?? h.CreatedAtUtc).ThenBy(h => h.Id).First());
+
         var results = new List<InternalVisaStatusBatchItemDto>(ids.Count);
         foreach (var id in ids)
         {
             monitoringMap.TryGetValue(id, out var mon);
             verifiedMap.TryGetValue(id, out var ver);
+            approvedMap.TryGetValue(id, out var appHist);
             operatorMap.TryGetValue(id, out var opName);
 
             var govStatus = !string.IsNullOrWhiteSpace(mon?.GovernmentStatus)
@@ -200,6 +208,7 @@ public sealed class InternalVisaStatusProjectionService : IInternalVisaStatusPro
                 : (!string.IsNullOrWhiteSpace(ver?.NewStatus) ? ver!.NewStatus : "Unknown");
 
             var lastVerifiedUtc = mon?.LastSuccessfulCheckAtUtc ?? ver?.VerifiedAtUtc;
+            var approvedUtc = appHist != null ? (appHist.VerifiedAtUtc ?? appHist.CreatedAtUtc) : (DateTime?)null;
             var awaiting = pendingSet.Contains(id);
             var freshness = ComputeFreshness(govStatus, lastVerifiedUtc, awaiting, now);
             var checkedByAi =
@@ -220,7 +229,10 @@ public sealed class InternalVisaStatusProjectionService : IInternalVisaStatusPro
                 NextScheduledCheckUtc: mon?.NextCheckAtUtc.HasValue == true
                     ? DateTime.SpecifyKind(mon.NextCheckAtUtc.Value, DateTimeKind.Utc)
                     : null,
-                RequiresManualReview: mon?.RequiresManualReview ?? false
+                RequiresManualReview: mon?.RequiresManualReview ?? false,
+                ApprovedAtUtc: approvedUtc.HasValue
+                    ? DateTime.SpecifyKind(approvedUtc.Value, DateTimeKind.Utc)
+                    : null
             ));
         }
 

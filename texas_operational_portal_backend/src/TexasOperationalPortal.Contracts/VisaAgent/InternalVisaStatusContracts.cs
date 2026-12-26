@@ -44,7 +44,8 @@ public sealed record InternalVisaStatusBatchItemDto(
     bool AwaitingOperatorConfirmation,
     bool CheckedByAi = false,
     DateTime? NextScheduledCheckUtc = null,
-    bool RequiresManualReview = false
+    bool RequiresManualReview = false,
+    DateTime? ApprovedAtUtc = null
 );
 
 public sealed record InternalAssistantMessageDto(
