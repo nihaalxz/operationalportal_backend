@@ -384,4 +384,106 @@ public sealed class VisaPortalSyncTests
         var dueRes = await querySvc.GetSystemTrackedVisasAsync(filter: "due", search: null, page: 1, pageSize: 20, CancellationToken.None);
         Assert.Contains(dueRes.Items, x => x.EntityId == 20L && x.IsDueNow && !x.RequiresManualReview && x.ConsecutiveFailures == 0);
     }
+
+    [Fact]
+    public async Task DealClosed_BahrainApprovedVisa_RemainsVisibleAndTracked_UntilOperationClosed()
+    {
+        var (db, readDb) = CreateDbs();
+        await using var _write = db;
+        await using var _read = readDb;
+        var sales = new FakeSalesClient();
+        var checker = new StubCheckerClient
+        {
+            Handler = _ => new OperationsVisaCheckResponse(
+                true, "Success", "Printed", "Please print your Visa.",
+                "https://www.evisa.gov.bh/VISA/visaInput?nav=E01&E01=e",
+                DateTime.UtcNow, 95, true, true, null, "Printed")
+        };
+
+        // #30 Deal-closed but Approved Bahrain visa (must remain visible and polled until Printed)
+        sales.Summaries.Add(new VisaApplicationSummaryResponse
+        {
+            Id = 30,
+            DocumentNumber = "TXSVISA217199",
+            CountryName = "BAHRAIN",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Approved",
+            PaymentStatus = "success",
+            IsDealClosed = true,
+            OperationClosed = false
+        });
+        sales.Details[30] = new VisaApplicationDetailResponse
+        {
+            Id = 30,
+            DocumentNumber = "TXSVISA217199",
+            CountryName = "BAHRAIN",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Approved",
+            PaymentStatus = "success",
+            IsDealClosed = true,
+            OperationClosed = false,
+            Applicants = { MakeApplicant(401, "AD771596", "Indian", "930001") }
+        };
+
+        // #31 Operationally closed Bahrain visa (visible in list if matched, but not due and not polled)
+        sales.Summaries.Add(new VisaApplicationSummaryResponse
+        {
+            Id = 31,
+            DocumentNumber = "TXSVISA217200",
+            CountryName = "BAHRAIN",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Approved",
+            PaymentStatus = "success",
+            IsDealClosed = true,
+            OperationClosed = true
+        });
+        sales.Details[31] = new VisaApplicationDetailResponse
+        {
+            Id = 31,
+            DocumentNumber = "TXSVISA217200",
+            CountryName = "BAHRAIN",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Approved",
+            PaymentStatus = "success",
+            IsDealClosed = true,
+            OperationClosed = true,
+            Applicants = { MakeApplicant(402, "AD771597", "Indian", "930002") }
+        };
+
+        var opts = new TestOptionsMonitor<VisaAgentOptions>(new VisaAgentOptions
+        {
+            PortalSync = new VisaPortalSyncOptions
+            {
+                Enabled = true,
+                AutoApplyApproval = true,
+                AutoApplyPrinted = true,
+                AutoApplyRejection = true,
+                BatchSize = 20,
+                DelayBetweenChecksMs = 0,
+                PerVisaCooldownMinutes = 120
+            }
+        });
+
+        var querySvc = new VisaAgentQueryService(readDb, sales, new NoopAssignmentService(), new NoopViewHistoryService(), opts);
+        var beforeSearch = await querySvc.GetSystemTrackedVisasAsync(filter: "all", search: "TXSVISA217199", page: 1, pageSize: 20, CancellationToken.None);
+        var trackedBefore = Assert.Single(beforeSearch.Items);
+        Assert.Equal(30L, trackedBefore.EntityId);
+        Assert.True(trackedBefore.IsDueNow);
+
+        var opClosedSearch = await querySvc.GetSystemTrackedVisasAsync(filter: "all", search: "TXSVISA217200", page: 1, pageSize: 20, CancellationToken.None);
+        var trackedOpClosed = Assert.Single(opClosedSearch.Items);
+        Assert.False(trackedOpClosed.IsDueNow);
+
+        var svc = new VisaPortalSyncService(db, sales, checker, new NoopAssignmentService(), new NoopViewHistoryService(), opts, NullLogger<VisaPortalSyncService>.Instance);
+        var batch = await svc.RunDueBatchAsync(null, null, CancellationToken.None);
+
+        Assert.Equal(1, batch.CandidateCount);
+        Assert.Equal(1, batch.CheckedCount);
+        Assert.Equal(new[] { 30L }, sales.PrintedIds);
+        Assert.Equal(new[] { "930001" }, checker.CheckedRefs);
+    }
 }

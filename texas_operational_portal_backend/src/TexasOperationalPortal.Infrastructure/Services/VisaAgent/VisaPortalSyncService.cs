@@ -250,7 +250,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
 
                 foreach (var item in paged.Items)
                 {
-                    if (item.OperationClosed || item.IsDealClosed) continue;
+                    if (item.OperationClosed) continue;
                     if (!IsBahrainVisa(item.CountryName, item.Country, item.VisaPackName)) continue;
                     raw[item.Id] = item;
                 }
@@ -313,9 +313,9 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             return (null, false);
         }
 
-        if (details.OperationClosed || details.IsDealClosed)
+        if (details.OperationClosed)
         {
-            return (new VisaPortalSyncItemResult(details.Id, details.DocumentNumber, "Skipped", null, details.ProcessingStatus, "Application is closed."), false);
+            return (new VisaPortalSyncItemResult(details.Id, details.DocumentNumber, "Skipped", null, details.ProcessingStatus, "Application is operationally closed."), false);
         }
 
         if (!IsBahrainVisa(details.CountryName, null, details.VisaPackName))

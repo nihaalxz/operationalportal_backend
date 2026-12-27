@@ -428,7 +428,6 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
 
                 foreach (var item in paged.Items)
                 {
-                    if (item.IsDealClosed) continue;
                     if (!VisaPortalSyncService.IsBahrainVisa(item.CountryName, item.Country, item.VisaPackName)) continue;
                     rawById[item.Id] = item;
                 }
@@ -486,7 +485,6 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
             bool inActivePollStage = normProc is "operator work complete" or "govt portal processing" or "approved";
             bool isPrinted = normProc == "printed" || normGov == "printed";
             bool isDueNow = !item.OperationClosed
-                && !item.IsDealClosed
                 && inActivePollStage
                 && !isPrinted
                 && (mon?.NextCheckAtUtc == null || DateTime.SpecifyKind(mon.NextCheckAtUtc.Value, DateTimeKind.Utc) <= nowUtc);
