@@ -26,24 +26,29 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
     private readonly IAssignmentService _assignmentService;
     private readonly IViewHistoryService _viewHistoryService;
     private readonly IOptionsMonitor<VisaAgentOptions> _optionsMonitor;
+    private readonly IVisaAgentSettingsService? _settingsService;
 
     public VisaAgentQueryService(
         IOperationalDbContext db,
         ISalesOperationsClient salesClient,
         IAssignmentService assignmentService,
         IViewHistoryService viewHistoryService,
-        IOptionsMonitor<VisaAgentOptions> optionsMonitor)
+        IOptionsMonitor<VisaAgentOptions> optionsMonitor,
+        IVisaAgentSettingsService? settingsService = null)
     {
         _db = db;
         _salesClient = salesClient;
         _assignmentService = assignmentService;
         _viewHistoryService = viewHistoryService;
         _optionsMonitor = optionsMonitor;
+        _settingsService = settingsService;
     }
 
     public async Task<VisaAgentStatisticsResponse> GetStatisticsAsync(CancellationToken ct = default)
     {
-        var opts = _optionsMonitor.CurrentValue;
+        var opts = _settingsService != null
+            ? await _settingsService.GetEffectiveOptionsAsync(ct)
+            : _optionsMonitor.CurrentValue;
 
         var totalRuns = await _db.VisaAgentRuns.CountAsync(ct);
         var successfulRuns = await _db.VisaAgentRuns.CountAsync(r => r.Status == "Completed", ct);
@@ -491,6 +496,28 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 : (!string.IsNullOrWhiteSpace(item.ApplicantFirstNames) ? item.ApplicantFirstNames : item.ApplicantFirstName);
             var govtRef = !string.IsNullOrWhiteSpace(item.GovtTrackingId) ? item.GovtTrackingId : item.GovtId;
 
+            var failureOutcome = mon?.LastFailureOutcome;
+            var failureMessage = mon?.LastFailureMessage;
+            if (string.IsNullOrWhiteSpace(failureMessage) &&
+                mon != null &&
+                (mon.RequiresManualReview || mon.ConsecutiveFailures > 0))
+            {
+                if (string.IsNullOrWhiteSpace(govtRef))
+                {
+                    failureOutcome ??= "MissingApplicantData";
+                    failureMessage = "Missing Bahrain Government Application Number. Open the booking to enter the numeric Gov Ref.";
+                }
+                else if (!govtRef.Trim().All(char.IsDigit) || govtRef.Trim().Length > 10)
+                {
+                    failureOutcome ??= "MissingApplicantData";
+                    failureMessage = $"Government Ref '{govtRef.Trim()}' is invalid — it must be numeric digits only (up to 10 digits) from the Bahrain eVisa portal.";
+                }
+                else
+                {
+                    failureMessage = "Previous check failed before detailed reasons were saved. Click Check Now to view the live reason.";
+                }
+            }
+
             rows.Add(new SystemTrackedVisaItemDto(
                 EntityId: item.Id,
                 DocumentNumber: item.DocumentNumber,
@@ -512,9 +539,15 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 LastAttemptAtUtc: AsUtc(mon?.LastAttemptAtUtc),
                 LastSuccessfulCheckAtUtc: AsUtc(mon?.LastSuccessfulCheckAtUtc),
                 NextCheckAtUtc: AsUtc(mon?.NextCheckAtUtc),
-                CreatedAtUtc: AsUtc(item.CreatedAt)
+                CreatedAtUtc: AsUtc(item.CreatedAt),
+                LastFailureOutcome: failureOutcome,
+                LastFailureMessage: failureMessage
             ));
         }
+
+        static bool IsMissingDetails(SystemTrackedVisaItemDto r) =>
+            string.Equals(r.LastFailureOutcome, "MissingApplicantData", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r.LastFailureOutcome, "MISSING_ENQUIRY_FIELDS", StringComparison.OrdinalIgnoreCase);
 
         var counts = new SystemTrackedVisaCountsDto(
             TotalBahrainCount: rows.Count,
@@ -528,7 +561,8 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
             AwaitingPrintCount: rows.Count(r => Norm(r.ProcessingStatus) == "approved"),
             PrintedCount: rows.Count(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
             RejectedCount: rows.Count(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
-            ManualReviewCount: rows.Count(r => r.RequiresManualReview || r.ConsecutiveFailures > 0)
+            ManualReviewCount: rows.Count(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
+            MissingDetailsCount: rows.Count(IsMissingDetails)
         );
 
         IEnumerable<SystemTrackedVisaItemDto> filtered = rows;
@@ -547,6 +581,7 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 "approved" => filtered.Where(r => Norm(r.ProcessingStatus) == "approved"),
                 "printed" => filtered.Where(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
                 "rejected" => filtered.Where(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
+                "missing" or "missingdetails" or "missingapplicantdata" => filtered.Where(IsMissingDetails),
                 "failed" or "manualreview" => filtered.Where(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
                 _ => filtered
             };

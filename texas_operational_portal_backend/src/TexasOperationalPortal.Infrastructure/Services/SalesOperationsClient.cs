@@ -549,10 +549,58 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
 
     public async Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct)
     {
+        var result = await UpdateApplicantDetailsWithResultAsync(applicantId, request, ct);
+        return result.Success;
+    }
+
+    public async Task<UpdateApplicantDetailsResult> UpdateApplicantDetailsWithResultAsync(
+        long applicantId,
+        UpdateVisaApplicantDetailsRequest request,
+        CancellationToken ct = default)
+    {
         AddCorrelationIdHeader();
         var url = $"api/internal/operations/sales-visa/applicants/{applicantId}";
         var response = await _client.PutAsJsonAsync(url, request, ct);
-        return response.IsSuccessStatusCode;
+        if (!response.IsSuccessStatusCode)
+        {
+            return new UpdateApplicantDetailsResult(false);
+        }
+
+        long? visaApplicationId = null;
+        try
+        {
+            var okObj = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(cancellationToken: ct);
+            if (okObj.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                okObj.TryGetProperty("salesVisaApplicationId", out var visaProp) &&
+                visaProp.TryGetInt64(out var parsedId) &&
+                parsedId > 0)
+            {
+                visaApplicationId = parsedId;
+            }
+        }
+        catch { }
+
+        return new UpdateApplicantDetailsResult(true, visaApplicationId);
+    }
+
+    public async Task<ApplicantPassportScanResult> ScanApplicantPassportAsync(long applicantId, CancellationToken ct = default)
+    {
+        AddCorrelationIdHeader();
+        var url = $"api/internal/operations/sales-visa/applicants/{applicantId}/scan-passport";
+        var response = await _client.PostAsync(url, content: null, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errMsg = await ReadErrorMessageAsync(response, ct);
+            return new ApplicantPassportScanResult(
+                false,
+                (int)response.StatusCode,
+                string.IsNullOrWhiteSpace(errMsg) ? "Failed to scan applicant passport copy." : errMsg);
+        }
+
+        var data = await response.Content.ReadFromJsonAsync<ApplicantPassportOcrResponse>(cancellationToken: ct);
+        return data == null
+            ? new ApplicantPassportScanResult(false, 502, "Passport scanner returned an empty response.")
+            : new ApplicantPassportScanResult(true, (int)response.StatusCode, null, data);
     }
 
     public async Task<IReadOnlyList<BatchProcessingStatusItem>> GetBatchProcessingStatusesAsync(

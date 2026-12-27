@@ -364,6 +364,8 @@ public sealed class ViewHistoryServiceTests
         public Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct) => throw new NotImplementedException();
         public Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct) => throw new NotImplementedException();
+        public Task<UpdateApplicantDetailsResult> UpdateApplicantDetailsWithResultAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<ApplicantPassportScanResult> ScanApplicantPassportAsync(long applicantId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> ProcessVfsAsync(long id, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> UpdateVfsScheduleAsync(long id, DateTime appointmentDate, string appointmentTime, string? description, long processedBy, CancellationToken ct) => throw new NotImplementedException();
         public Task<bool> UpdateVfsRefAsync(long id, string vfsAppId, long processedBy, CancellationToken ct) => throw new NotImplementedException();

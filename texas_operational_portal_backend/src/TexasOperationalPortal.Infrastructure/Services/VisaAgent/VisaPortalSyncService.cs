@@ -37,6 +37,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
     private readonly IViewHistoryService _viewHistoryService;
     private readonly IOptionsMonitor<VisaAgentOptions> _options;
     private readonly ILogger<VisaPortalSyncService> _logger;
+    private readonly IVisaAgentSettingsService? _settingsService;
 
     public VisaPortalSyncService(
         IOperationalDbContext db,
@@ -45,7 +46,8 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         IAssignmentService assignmentService,
         IViewHistoryService viewHistoryService,
         IOptionsMonitor<VisaAgentOptions> options,
-        ILogger<VisaPortalSyncService> logger)
+        ILogger<VisaPortalSyncService> logger,
+        IVisaAgentSettingsService? settingsService = null)
     {
         _db = db;
         _salesClient = salesClient;
@@ -54,6 +56,18 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         _viewHistoryService = viewHistoryService;
         _options = options;
         _logger = logger;
+        _settingsService = settingsService;
+    }
+
+    private async Task<VisaPortalSyncOptions> GetPortalSyncOptionsAsync(CancellationToken ct)
+    {
+        if (_settingsService != null)
+        {
+            var effective = await _settingsService.GetEffectiveOptionsAsync(ct);
+            return effective.PortalSync;
+        }
+
+        return _options.CurrentValue.PortalSync;
     }
 
     public async Task<VisaPortalSyncBatchResult> RunDueBatchAsync(
@@ -61,7 +75,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         long? triggeredByUserId = null,
         CancellationToken ct = default)
     {
-        var opts = _options.CurrentValue.PortalSync;
+        var opts = await GetPortalSyncOptionsAsync(ct);
         var sw = Stopwatch.StartNew();
         var now = DateTime.UtcNow;
 
@@ -175,7 +189,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
     {
         if (entityId <= 0) return null;
 
-        var opts = _options.CurrentValue.PortalSync;
+        var opts = await GetPortalSyncOptionsAsync(ct);
         var sw = Stopwatch.StartNew();
         var run = new AiVisaAgentRun
         {
@@ -371,7 +385,12 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
 
         if (hitLimit)
         {
-            await RecordBackoffFailureAsync(details.Id, "PortalRateLimitedOrUnavailable", 30, ct);
+            await RecordBackoffFailureAsync(
+                details.Id,
+                "PortalRateLimitedOrUnavailable",
+                "Bahrain eVisa portal rate-limited or temporarily unavailable; paused with backoff.",
+                30,
+                ct);
             return (new VisaPortalSyncItemResult(details.Id, details.DocumentNumber, "RateLimited", null, null, "Bahrain eVisa portal rate-limited or unavailable; batch paused with backoff."), true);
         }
 
@@ -450,6 +469,8 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         state.MonitoringEnabled = !isFinalTerminalStatus;
         state.RequiresManualReview = false;
         state.ConsecutiveFailures = 0;
+        state.LastFailureOutcome = null;
+        state.LastFailureMessage = null;
 
         if (!string.Equals(prevGov, verifiedGovStatus, StringComparison.OrdinalIgnoreCase))
         {
@@ -581,6 +602,8 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         state.MonitoringEnabled = true;
         state.RequiresManualReview = false;
         state.ConsecutiveFailures = 0;
+        state.LastFailureOutcome = null;
+        state.LastFailureMessage = null;
 
         if (!string.Equals(prevGov, "Under Review", StringComparison.OrdinalIgnoreCase))
         {
@@ -635,6 +658,8 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         state.ConsecutiveFailures += 1;
         state.RequiresManualReview = true;
         state.MonitoringEnabled = true;
+        state.LastFailureOutcome = Truncate(outcome, 64);
+        state.LastFailureMessage = Truncate(message, 500);
         var backoffMinutes = Math.Min(240, Math.Max(opts.PerVisaCooldownMinutes, 30 * state.ConsecutiveFailures));
         state.NextCheckAtUtc = now.AddMinutes(backoffMinutes);
 
@@ -643,12 +668,19 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             details.Id, outcome, Truncate(message, 150));
     }
 
-    private async Task RecordBackoffFailureAsync(long entityId, string outcome, int backoffMinutes, CancellationToken ct)
+    private async Task RecordBackoffFailureAsync(
+        long entityId,
+        string outcome,
+        string message,
+        int backoffMinutes,
+        CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var state = await GetOrCreateMonitoringStateAsync(entityId, null, ct);
         state.LastAttemptAtUtc = now;
         state.ConsecutiveFailures += 1;
+        state.LastFailureOutcome = Truncate(outcome, 64);
+        state.LastFailureMessage = Truncate(message, 500);
         state.NextCheckAtUtc = now.AddMinutes(backoffMinutes);
         await _db.SaveChangesAsync(ct);
     }
@@ -671,6 +703,8 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             state.GovernmentStatus = Truncate(resp.GovernmentStatus, 64);
             state.LastSuccessfulCheckAtUtc = resp.CheckedAtUtc;
             state.ConsecutiveFailures = 0;
+            state.LastFailureOutcome = null;
+            state.LastFailureMessage = null;
             state.RequiresManualReview = resp.GovernmentStatus is not ("Approved" or "Rejected" or "Under Review" or "Under Processing" or "Submitted / Pending");
             state.MonitoringEnabled = resp.GovernmentStatus is not ("Approved" or "Rejected");
             state.NextCheckAtUtc = state.MonitoringEnabled ? now.AddMinutes(Math.Clamp(opts.PerVisaCooldownMinutes, 5, 1440)) : null;
@@ -697,6 +731,8 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             state.ConsecutiveFailures += 1;
             state.RequiresManualReview = true;
             state.MonitoringEnabled = true;
+            state.LastFailureOutcome = Truncate(resp.LookupOutcome, 64);
+            state.LastFailureMessage = Truncate(resp.UserFriendlyMessage, 500);
             state.NextCheckAtUtc = now.AddMinutes(Math.Clamp(opts.PerVisaCooldownMinutes, 15, 240));
         }
 
@@ -752,6 +788,50 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             CreatedAtUtc = DateTime.UtcNow,
             IdempotencyKey = key
         });
+    }
+
+    public async Task<int> ResetMonitoringCooldownForVisaAsync(
+        long visaApplicationId,
+        long? applicantId = null,
+        CancellationToken ct = default)
+    {
+        var states = await _db.VisaMonitoringStates
+            .Where(m => m.ServiceType == ServiceTypeVisa &&
+                        m.EntityId == visaApplicationId &&
+                        (m.ApplicantId == null || (applicantId.HasValue && m.ApplicantId == applicantId.Value)))
+            .ToListAsync(ct);
+
+        if (states.Count == 0)
+        {
+            return 0;
+        }
+
+        var now = DateTime.UtcNow;
+        int resetCount = 0;
+
+        foreach (var state in states)
+        {
+            if (string.Equals(state.GovernmentStatus, "Printed", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(state.GovernmentStatus, "Rejected", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            state.NextCheckAtUtc = now;
+            state.RequiresManualReview = false;
+            state.ConsecutiveFailures = 0;
+            state.LastFailureOutcome = null;
+            state.LastFailureMessage = null;
+            state.MonitoringEnabled = true;
+            resetCount++;
+        }
+
+        if (resetCount > 0)
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+
+        return resetCount;
     }
 
     public static bool IsBahrainVisa(string? countryName, string? country, string? visaPackName)

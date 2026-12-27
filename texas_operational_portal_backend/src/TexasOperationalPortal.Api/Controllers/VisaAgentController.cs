@@ -20,17 +20,110 @@ public sealed class VisaAgentController : ControllerBase
     private readonly IVisaAgentQueryService _queryService;
     private readonly IVisaAgentAuditService _auditService;
     private readonly IVisaPortalSyncService _portalSyncService;
+    private readonly IVisaAgentSettingsService _settingsService;
 
     public VisaAgentController(
         IVisaAgentHealthService healthService,
         IVisaAgentQueryService queryService,
         IVisaAgentAuditService auditService,
-        IVisaPortalSyncService portalSyncService)
+        IVisaPortalSyncService portalSyncService,
+        IVisaAgentSettingsService settingsService)
     {
         _healthService = healthService;
         _queryService = queryService;
         _auditService = auditService;
         _portalSyncService = portalSyncService;
+        _settingsService = settingsService;
+    }
+
+    [HttpGet("settings")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(VisaAgentSettingsResponse), 200)]
+    public async Task<IActionResult> GetSettings(CancellationToken ct = default)
+    {
+        var settings = await _settingsService.GetSettingsAsync(ct);
+        return Ok(settings);
+    }
+
+    [HttpPut("settings")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(VisaAgentSettingsResponse), 200)]
+    [ProducesResponseType(400)]
+    public async Task<IActionResult> UpdateSettings(
+        [FromBody] UpdateVisaAgentSettingsRequest request,
+        CancellationToken ct = default)
+    {
+        if (!ModelState.IsValid)
+        {
+            return ValidationProblem(ModelState);
+        }
+
+        var userId = GetCurrentUserId();
+        try
+        {
+            var updated = await _settingsService.UpdateSettingsAsync(request, userId > 0 ? userId : null, ct);
+
+            await _auditService.RecordAuditEventAsync(
+                userId > 0 ? userId : null,
+                "VisaAgentSettingsUpdated",
+                $"PortalSyncEnabled={updated.PortalSyncEnabled}, ScheduledTurnOff={updated.ScheduledTurnOffAtUtc?.ToString("O") ?? "None"}, QuietHours={updated.DailyQuietHoursEnabled} ({updated.QuietHoursStartBahrain}-{updated.QuietHoursEndBahrain}), PollIntervalMinutes={updated.PollIntervalMinutes}, CooldownMinutes={updated.PerVisaCooldownMinutes}, BatchSize={updated.BatchSize}, DelayMs={updated.DelayBetweenChecksMs}, LiveTimeout={updated.LiveCheckerTimeoutSeconds}s",
+                ct);
+
+            return Ok(updated);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("settings/tracking-state")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(VisaAgentSettingsResponse), 200)]
+    [ProducesResponseType(400)]
+    public async Task<IActionResult> UpdateTrackingState(
+        [FromBody] UpdateVisaTrackingStateRequest request,
+        CancellationToken ct = default)
+    {
+        var userId = GetCurrentUserId();
+        try
+        {
+            var updated = await _settingsService.SetTrackingStateAsync(
+                request.Enabled,
+                request.ScheduledTurnOffAtUtc,
+                request.PreserveScheduledTurnOff,
+                userId > 0 ? userId : null,
+                ct);
+
+            await _auditService.RecordAuditEventAsync(
+                userId > 0 ? userId : null,
+                updated.PortalSyncEnabled ? "VisaTrackingEnabled" : "VisaTrackingTurnedOff",
+                $"PortalSyncEnabled={updated.PortalSyncEnabled}, ScheduledTurnOff={updated.ScheduledTurnOffAtUtc?.ToString("O") ?? "None"}",
+                ct);
+
+            return Ok(updated);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("settings/reset")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(VisaAgentSettingsResponse), 200)]
+    public async Task<IActionResult> ResetSettings(CancellationToken ct = default)
+    {
+        var userId = GetCurrentUserId();
+        var reset = await _settingsService.ResetToDefaultsAsync(userId > 0 ? userId : null, ct);
+
+        await _auditService.RecordAuditEventAsync(
+            userId > 0 ? userId : null,
+            "VisaAgentSettingsReset",
+            "Reset AI Agent and Bahrain Portal Sync settings to server defaults.",
+            ct);
+
+        return Ok(reset);
     }
 
     [HttpGet("health")]

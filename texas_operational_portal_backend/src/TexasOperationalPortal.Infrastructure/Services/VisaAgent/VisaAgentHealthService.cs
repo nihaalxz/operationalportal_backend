@@ -12,18 +12,23 @@ public sealed class VisaAgentHealthService : IVisaAgentHealthService
 {
     private readonly IVisaAiService _aiService;
     private readonly IOptionsMonitor<VisaAgentOptions> _optionsMonitor;
+    private readonly IVisaAgentSettingsService? _settingsService;
 
     public VisaAgentHealthService(
         IVisaAiService aiService,
-        IOptionsMonitor<VisaAgentOptions> optionsMonitor)
+        IOptionsMonitor<VisaAgentOptions> optionsMonitor,
+        IVisaAgentSettingsService? settingsService = null)
     {
         _aiService = aiService;
         _optionsMonitor = optionsMonitor;
+        _settingsService = settingsService;
     }
 
     public async Task<VisaAgentHealthResponse> GetHealthAsync(CancellationToken ct = default)
     {
-        var opts = _optionsMonitor.CurrentValue;
+        var opts = _settingsService != null
+            ? await _settingsService.GetEffectiveOptionsAsync(ct)
+            : _optionsMonitor.CurrentValue;
         var conn = await _aiService.CheckConnectivityAsync(ct);
 
         var status = !opts.Enabled
@@ -51,11 +56,30 @@ public sealed class VisaAgentHealthService : IVisaAgentHealthService
                 AllowAutomaticVisaRejection: opts.Security.AllowAutomaticVisaRejection,
                 TimeoutSeconds: opts.Ollama.TimeoutSeconds,
                 ContextLength: opts.Ollama.ContextLength,
-                MaxConcurrentRequests: opts.Ollama.MaxConcurrentRequests
+                MaxConcurrentRequests: opts.Ollama.MaxConcurrentRequests,
+                PortalSyncEnabled: opts.PortalSync.Enabled,
+                PortalSyncPollIntervalMinutes: opts.PortalSync.PollIntervalMinutes,
+                PortalSyncCooldownMinutes: opts.PortalSync.PerVisaCooldownMinutes,
+                PortalSyncBatchSize: opts.PortalSync.BatchSize,
+                PortalSyncDelayMs: opts.PortalSync.DelayBetweenChecksMs,
+                LiveCheckerTimeoutSeconds: opts.PortalSync.LiveCheckerTimeoutSeconds,
+                AutoMoveToGovtProcessing: opts.PortalSync.AutoMoveToGovtProcessing,
+                AutoApplyApproval: opts.PortalSync.AutoApplyApproval,
+                AutoApplyPrinted: opts.PortalSync.AutoApplyPrinted,
+                AutoApplyRejection: opts.PortalSync.AutoApplyRejection
             )
         );
     }
 
-    public Task<VisaAgentTestConnectionResponse> TestConnectionAsync(CancellationToken ct = default) =>
-        _aiService.CheckConnectivityAsync(ct);
+    public async Task<VisaAgentTestConnectionResponse> TestConnectionAsync(CancellationToken ct = default)
+    {
+        var res = await _aiService.CheckConnectivityAsync(ct);
+        if (_settingsService == null)
+        {
+            return res;
+        }
+
+        var opts = await _settingsService.GetEffectiveOptionsAsync(ct);
+        return res with { AgentEnabled = opts.Enabled };
+    }
 }

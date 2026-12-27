@@ -15,16 +15,19 @@ public sealed class VisaPortalMonitoringWorker : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IOptionsMonitor<VisaAgentOptions> _options;
     private readonly ILogger<VisaPortalMonitoringWorker> _logger;
+    private readonly VisaPortalWorkerWakeSignal? _wakeSignal;
     private readonly SemaphoreSlim _cycleLock = new(1, 1);
 
     public VisaPortalMonitoringWorker(
         IServiceScopeFactory scopeFactory,
         IOptionsMonitor<VisaAgentOptions> options,
-        ILogger<VisaPortalMonitoringWorker> logger)
+        ILogger<VisaPortalMonitoringWorker> logger,
+        VisaPortalWorkerWakeSignal? wakeSignal = null)
     {
         _scopeFactory = scopeFactory;
         _options = options;
         _logger = logger;
+        _wakeSignal = wakeSignal;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -41,22 +44,88 @@ public sealed class VisaPortalMonitoringWorker : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var opts = _options.CurrentValue.PortalSync;
-            if (opts.Enabled)
+            var decision = await ResolveScheduleDecisionAsync(stoppingToken);
+            if (decision.ShouldRunNow)
             {
                 await RunSingleCycleSafeAsync(stoppingToken);
+                decision = await ResolveScheduleDecisionAsync(stoppingToken);
             }
 
-            var delayMinutes = Math.Clamp(opts.PollIntervalMinutes, 1, 1440);
+            var delay = ComputeNextDelay(decision, DateTime.UtcNow);
             try
             {
-                await Task.Delay(TimeSpan.FromMinutes(delayMinutes), stoppingToken);
+                if (_wakeSignal != null)
+                {
+                    await _wakeSignal.WaitOrStopAsync(delay, stoppingToken);
+                }
+                else
+                {
+                    await Task.Delay(delay, stoppingToken);
+                }
             }
             catch (OperationCanceledException)
             {
                 break;
             }
         }
+    }
+
+    private static TimeSpan ComputeNextDelay(VisaPortalWorkerScheduleDecision decision, DateTime nowUtc)
+    {
+        var delay = TimeSpan.FromMinutes(Math.Clamp(decision.PollIntervalMinutes, 1, 1440));
+
+        if (decision.ScheduledTurnOffAtUtc.HasValue)
+        {
+            var untilTurnOff = decision.ScheduledTurnOffAtUtc.Value - nowUtc + TimeSpan.FromSeconds(1);
+            if (untilTurnOff > TimeSpan.Zero && untilTurnOff < delay)
+            {
+                delay = untilTurnOff;
+            }
+        }
+
+        if (decision.IsInQuietHours && decision.QuietHoursResumeAtUtc.HasValue)
+        {
+            var untilResume = decision.QuietHoursResumeAtUtc.Value - nowUtc + TimeSpan.FromSeconds(1);
+            if (untilResume > TimeSpan.FromSeconds(15) && untilResume < TimeSpan.FromMinutes(15))
+            {
+                delay = untilResume;
+            }
+            else if (untilResume >= TimeSpan.FromMinutes(15))
+            {
+                delay = TimeSpan.FromMinutes(15);
+            }
+        }
+
+        return delay < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : delay;
+    }
+
+    private async Task<VisaPortalWorkerScheduleDecision> ResolveScheduleDecisionAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var settingsSvc = scope.ServiceProvider.GetService<IVisaAgentSettingsService>();
+            if (settingsSvc != null)
+            {
+                return await settingsSvc.GetWorkerDecisionAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falling back to static PortalSync schedule.");
+        }
+
+        var staticOpts = _options.CurrentValue.PortalSync;
+        return new VisaPortalWorkerScheduleDecision(
+            ShouldRunNow: staticOpts.Enabled,
+            PollIntervalMinutes: Math.Clamp(staticOpts.PollIntervalMinutes, 1, 1440),
+            IsInQuietHours: false,
+            ScheduledTurnOffAtUtc: null,
+            QuietHoursResumeAtUtc: null);
     }
 
     private async Task RunSingleCycleSafeAsync(CancellationToken ct)

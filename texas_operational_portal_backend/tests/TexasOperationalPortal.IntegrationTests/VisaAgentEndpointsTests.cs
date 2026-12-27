@@ -43,7 +43,7 @@ public class VisaAgentEndpointsTests : IClassFixture<OperationalApiTestFactory>,
         var db = scope.ServiceProvider.GetRequiredService<OperationalDbContext>();
 
         await db.Database.ExecuteSqlRawAsync(
-            "DELETE FROM [visa_agent_actions]; DELETE FROM [visa_status_history]; DELETE FROM [visa_monitoring_states]; DELETE FROM [visa_agent_sources]; DELETE FROM [visa_agent_runs];");
+            "DELETE FROM [visa_agent_settings]; DELETE FROM [visa_agent_actions]; DELETE FROM [visa_status_history]; DELETE FROM [visa_monitoring_states]; DELETE FROM [visa_agent_sources]; DELETE FROM [visa_agent_runs];");
 
         var opA = await EnsureUserAsync(db, "Operator Alpha", "op.alpha@texasconnect.site", UserType.Operations, "[\"visas\"]");
         await EnsureUserAsync(db, "Operator Beta", "op.beta@texasconnect.site", UserType.Operations, "[\"visas\"]");
@@ -333,6 +333,10 @@ public class VisaAgentEndpointsTests : IClassFixture<OperationalApiTestFactory>,
                 GovernmentStatus = "Printed",
                 GovernmentStatusSource = "Bahrain eVisa AI Check",
                 MonitoringEnabled = false,
+                RequiresManualReview = true,
+                ConsecutiveFailures = 2,
+                LastFailureOutcome = "MissingApplicantData",
+                LastFailureMessage = "Missing numeric Bahrain Govt Application Number.",
                 LastAttemptAtUtc = DateTime.UtcNow.AddMinutes(-10),
                 LastSuccessfulCheckAtUtc = DateTime.UtcNow.AddMinutes(-10)
             });
@@ -429,6 +433,88 @@ public class VisaAgentEndpointsTests : IClassFixture<OperationalApiTestFactory>,
         var printedRow = Assert.Single(printedPayload!.Items);
         Assert.Equal(102, printedRow.EntityId);
         Assert.Equal("Printed", printedRow.GovernmentStatus);
+        Assert.Equal("MissingApplicantData", printedRow.LastFailureOutcome);
+        Assert.Equal("Missing numeric Bahrain Govt Application Number.", printedRow.LastFailureMessage);
         Assert.False(printedRow.IsDueNow);
+    }
+
+    [Fact]
+    public async Task SettingsEndpoints_EnforceAdminAuthorizationAndPersistManualOverrides()
+    {
+        var opToken = await LoginAndGetTokenAsync("op.alpha@texasconnect.site", "Operator@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/visa-agent/settings")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PutAsJsonAsync("/api/visa-agent/settings", new UpdateVisaAgentSettingsRequest())).StatusCode);
+
+        var adminToken = await LoginAndGetTokenAsync("admin@texasconnect.site", "Admin@123");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        var initialRes = await _client.GetAsync("/api/visa-agent/settings");
+        Assert.Equal(HttpStatusCode.OK, initialRes.StatusCode);
+        var initial = await initialRes.Content.ReadFromJsonAsync<VisaAgentSettingsResponse>();
+        Assert.NotNull(initial);
+        Assert.False(initial!.IsCustomized);
+
+        var updateReq = new UpdateVisaAgentSettingsRequest
+        {
+            PortalSyncEnabled = true,
+            PollIntervalMinutes = 10,
+            PerVisaCooldownMinutes = 45,
+            BatchSize = 25,
+            DelayBetweenChecksMs = 500,
+            LiveCheckerTimeoutSeconds = 90,
+            AutoMoveToGovtProcessing = true,
+            AutoApplyApproval = true,
+            AutoApplyPrinted = false,
+            AutoApplyRejection = false,
+            AgentEnabled = true,
+            OllamaTimeoutSeconds = 100,
+            OllamaContextLength = 8192,
+            OllamaMaxConcurrentRequests = 2,
+            MonitoringMaxRetries = 4
+        };
+
+        var updateRes = await _client.PutAsJsonAsync("/api/visa-agent/settings", updateReq);
+        Assert.Equal(HttpStatusCode.OK, updateRes.StatusCode);
+        var updated = await updateRes.Content.ReadFromJsonAsync<VisaAgentSettingsResponse>();
+        Assert.NotNull(updated);
+        Assert.True(updated!.IsCustomized);
+        Assert.True(updated.PortalSyncEnabled);
+        Assert.Equal(10, updated.PollIntervalMinutes);
+        Assert.Equal(45, updated.PerVisaCooldownMinutes);
+        Assert.Equal(25, updated.BatchSize);
+        Assert.False(updated.AutoApplyPrinted);
+
+        var healthRes = await _client.GetAsync("/api/visa-agent/health");
+        Assert.Equal(HttpStatusCode.OK, healthRes.StatusCode);
+        var health = await healthRes.Content.ReadFromJsonAsync<VisaAgentHealthResponse>();
+        Assert.True(health!.AgentEnabled);
+        Assert.Equal(25, health.Configuration.PortalSyncBatchSize);
+        Assert.Equal(10, health.Configuration.PortalSyncPollIntervalMinutes);
+
+        var resetRes = await _client.PostAsync("/api/visa-agent/settings/reset", null);
+        Assert.Equal(HttpStatusCode.OK, resetRes.StatusCode);
+        var reset = await resetRes.Content.ReadFromJsonAsync<VisaAgentSettingsResponse>();
+        Assert.False(reset!.IsCustomized);
+
+        // Quick turn-on with scheduled turn-off + quick turn-off
+        var scheduleOnRes = await _client.PostAsJsonAsync("/api/visa-agent/settings/tracking-state",
+            new UpdateVisaTrackingStateRequest
+            {
+                Enabled = true,
+                ScheduledTurnOffAtUtc = DateTime.UtcNow.AddHours(2),
+                PreserveScheduledTurnOff = false
+            });
+        Assert.Equal(HttpStatusCode.OK, scheduleOnRes.StatusCode);
+        var scheduleOn = await scheduleOnRes.Content.ReadFromJsonAsync<VisaAgentSettingsResponse>();
+        Assert.True(scheduleOn!.PortalSyncEnabled);
+        Assert.NotNull(scheduleOn.ScheduledTurnOffAtUtc);
+
+        var turnOffRes = await _client.PostAsJsonAsync("/api/visa-agent/settings/tracking-state",
+            new UpdateVisaTrackingStateRequest { Enabled = false });
+        Assert.Equal(HttpStatusCode.OK, turnOffRes.StatusCode);
+        var turnedOff = await turnOffRes.Content.ReadFromJsonAsync<VisaAgentSettingsResponse>();
+        Assert.False(turnedOff!.PortalSyncEnabled);
+        Assert.Null(turnedOff.ScheduledTurnOffAtUtc);
     }
 }

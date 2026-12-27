@@ -125,3 +125,21 @@ public sealed record UpdateVisaApplicantDetailsRequest(
     string? ContactNo,
     string? EmailId
 );
+
+public sealed record ApplicantPassportOcrResponse(
+    string Prefix,
+    string FirstName,
+    string LastName,
+    string FullName,
+    string PassportNumber,
+    string DateOfBirth,
+    string ExpiryDate,
+    string NationalityCode,
+    string Nationality,
+    string IssuingCountryCode,
+    string Gender,
+    bool MrzVerified,
+    string Confidence,
+    IReadOnlyList<string> Warnings,
+    string EngineUsed
+);

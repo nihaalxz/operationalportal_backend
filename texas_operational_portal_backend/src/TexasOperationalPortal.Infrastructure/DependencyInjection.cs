@@ -71,6 +71,8 @@ public static class DependencyInjection
         services.AddHttpClient(OllamaVisaService.HttpClientName);
         services.AddSingleton<VisaOllamaConcurrencyGate>();
         services.AddScoped<IVisaAiService, OllamaVisaService>();
+        services.AddSingleton<VisaPortalWorkerWakeSignal>();
+        services.AddScoped<IVisaAgentSettingsService, VisaAgentSettingsService>();
         services.AddScoped<IVisaAgentHealthService, VisaAgentHealthService>();
         services.AddScoped<IVisaAgentAuditService, VisaAgentAuditService>();
         services.AddScoped<IVisaAgentOrchestrator, VisaAgentOrchestrator>();

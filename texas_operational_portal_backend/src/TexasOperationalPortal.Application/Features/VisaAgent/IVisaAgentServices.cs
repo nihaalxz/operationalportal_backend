@@ -2,10 +2,39 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using TexasOperationalPortal.Application.Common.Options;
 using TexasOperationalPortal.Contracts.Common;
 using TexasOperationalPortal.Contracts.VisaAgent;
 
 namespace TexasOperationalPortal.Application.Features.VisaAgent;
+
+public sealed record VisaPortalWorkerScheduleDecision(
+    bool ShouldRunNow,
+    int PollIntervalMinutes,
+    bool IsInQuietHours,
+    DateTime? ScheduledTurnOffAtUtc,
+    DateTime? QuietHoursResumeAtUtc
+);
+
+public interface IVisaAgentSettingsService
+{
+    Task<VisaAgentOptions> GetEffectiveOptionsAsync(CancellationToken ct = default);
+    Task<VisaAgentSettingsResponse> GetSettingsAsync(CancellationToken ct = default);
+    Task<VisaPortalWorkerScheduleDecision> GetWorkerDecisionAsync(CancellationToken ct = default);
+    Task<VisaAgentSettingsResponse> UpdateSettingsAsync(
+        UpdateVisaAgentSettingsRequest request,
+        long? updatedByUserId,
+        CancellationToken ct = default);
+    Task<VisaAgentSettingsResponse> SetTrackingStateAsync(
+        bool enabled,
+        DateTime? scheduledTurnOffAtUtc,
+        bool preserveScheduledTurnOff,
+        long? updatedByUserId,
+        CancellationToken ct = default);
+    Task<VisaAgentSettingsResponse> ResetToDefaultsAsync(
+        long? updatedByUserId,
+        CancellationToken ct = default);
+}
 
 public interface IVisaAiService
 {

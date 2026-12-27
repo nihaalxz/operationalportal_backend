@@ -1,11 +1,13 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasOperationalPortal.Application.Common.Interfaces;
 using TexasOperationalPortal.Application.Features.ViewHistory;
+using TexasOperationalPortal.Application.Features.VisaAgent;
 using TexasOperationalPortal.Application.Features.Visas;
 using TexasOperationalPortal.Contracts.Common;
 using TexasOperationalPortal.Contracts.Bookings;
@@ -429,10 +431,51 @@ public sealed class VisasController : ControllerBase
 
     [HttpPut("applicants/{applicantId:long}")]
     [Authorize(Policy = "CanModifyOperations")]
-    public async Task<IActionResult> UpdateApplicantDetails([FromRoute] long applicantId, [FromBody] TexasOperationalPortal.Contracts.Bookings.UpdateVisaApplicantDetailsRequest request, CancellationToken ct)
+    public async Task<IActionResult> UpdateApplicantDetails(
+        [FromRoute] long applicantId,
+        [FromBody] TexasOperationalPortal.Contracts.Bookings.UpdateVisaApplicantDetailsRequest request,
+        [FromQuery] long? visaId = null,
+        [FromQuery] bool resetNextCheck = true,
+        CancellationToken ct = default)
     {
-        var success = await _salesClient.UpdateApplicantDetailsAsync(applicantId, request, ct);
-        return success ? Ok() : StatusCode(500, "Failed to update applicant details on sales service.");
+        var result = await _salesClient.UpdateApplicantDetailsWithResultAsync(applicantId, request, ct);
+        if (!result.Success)
+        {
+            return StatusCode(500, "Failed to update applicant details on sales service.");
+        }
+
+        int resetRows = 0;
+        if (resetNextCheck)
+        {
+            var resolvedVisaId = visaId is > 0 ? visaId : result.VisaApplicationId;
+            var portalSync = HttpContext?.RequestServices.GetService<IVisaPortalSyncService>();
+            if (resolvedVisaId is > 0 && portalSync != null)
+            {
+                resetRows = await portalSync.ResetMonitoringCooldownForVisaAsync(resolvedVisaId.Value, applicantId, ct);
+            }
+        }
+
+        return Ok(new
+        {
+            message = "Applicant details updated.",
+            resetNextCheckApplied = resetRows > 0,
+            resetMonitoringRows = resetRows
+        });
+    }
+
+    [HttpPost("applicants/{applicantId:long}/scan-passport")]
+    [Authorize(Policy = "CanModifyOperations")]
+    [ProducesResponseType(typeof(ApplicantPassportOcrResponse), 200)]
+    public async Task<IActionResult> ScanApplicantPassport([FromRoute] long applicantId, CancellationToken ct)
+    {
+        var result = await _salesClient.ScanApplicantPassportAsync(applicantId, ct);
+        if (!result.Success || result.Data == null)
+        {
+            var code = result.StatusCode is >= 400 and <= 599 ? result.StatusCode : 502;
+            return StatusCode(code, new { message = result.Message ?? "Failed to scan applicant passport." });
+        }
+
+        return Ok(result.Data);
     }
 
 }

@@ -31,6 +31,7 @@ public class OperationalDbContext : DbContext, IOperationalDbContext
     public DbSet<AiVisaAgentSource> VisaAgentSources { get; set; } = null!;
     public DbSet<AiVisaStatusHistory> VisaStatusHistories { get; set; } = null!;
     public DbSet<AiVisaMonitoringState> VisaMonitoringStates { get; set; } = null!;
+    public DbSet<AiVisaAgentSettings> VisaAgentSettings { get; set; } = null!;
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
@@ -314,6 +315,8 @@ public class OperationalDbContext : DbContext, IOperationalDbContext
             entity.Property(e => e.MonitoringEnabled).HasDefaultValue(false);
             entity.Property(e => e.RequiresManualReview).HasDefaultValue(false);
             entity.Property(e => e.ConsecutiveFailures).HasDefaultValue(0);
+            entity.Property(e => e.LastFailureOutcome).HasMaxLength(64);
+            entity.Property(e => e.LastFailureMessage).HasMaxLength(500);
             entity.Property(e => e.RowVersion).IsRowVersion();
 
             entity.HasIndex(e => new { e.ServiceType, e.EntityId })
@@ -328,6 +331,28 @@ public class OperationalDbContext : DbContext, IOperationalDbContext
 
             entity.HasIndex(e => new { e.MonitoringEnabled, e.NextCheckAtUtc })
                   .HasDatabaseName("IX_VisaMonitoringStates_Monitoring_NextCheck");
+        });
+
+        modelBuilder.Entity<AiVisaAgentSettings>(entity =>
+        {
+            entity.ToTable("visa_agent_settings");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.PollIntervalMinutes).HasDefaultValue(5);
+            entity.Property(e => e.PerVisaCooldownMinutes).HasDefaultValue(120);
+            entity.Property(e => e.PortalSyncBatchSize).HasDefaultValue(15);
+            entity.Property(e => e.DelayBetweenChecksMs).HasDefaultValue(1000);
+            entity.Property(e => e.LiveCheckerTimeoutSeconds).HasDefaultValue(60);
+            entity.Property(e => e.AutoMoveToGovtProcessing).HasDefaultValue(true);
+            entity.Property(e => e.AutoApplyApproval).HasDefaultValue(true);
+            entity.Property(e => e.AutoApplyPrinted).HasDefaultValue(true);
+            entity.Property(e => e.AutoApplyRejection).HasDefaultValue(true);
+            entity.Property(e => e.OllamaTimeoutSeconds).HasDefaultValue(120);
+            entity.Property(e => e.OllamaContextLength).HasDefaultValue(4096);
+            entity.Property(e => e.OllamaMaxConcurrentRequests).HasDefaultValue(1);
+            entity.Property(e => e.MonitoringMaxRetries).HasDefaultValue(3);
+            entity.Property(e => e.DailyQuietHoursEnabled).HasDefaultValue(false);
+            entity.Property(e => e.QuietHoursStartBahrain).HasMaxLength(10);
+            entity.Property(e => e.QuietHoursEndBahrain).HasMaxLength(10);
         });
 
         base.OnModelCreating(modelBuilder);

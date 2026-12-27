@@ -124,6 +124,8 @@ public sealed class VisaPortalSyncTests
         public Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct) => throw new NotImplementedException();
         public Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct) => throw new NotImplementedException();
+        public Task<UpdateApplicantDetailsResult> UpdateApplicantDetailsWithResultAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<ApplicantPassportScanResult> ScanApplicantPassportAsync(long applicantId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> ProcessVfsAsync(long id, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> UpdateVfsScheduleAsync(long id, DateTime appointmentDate, string appointmentTime, string? description, long processedBy, CancellationToken ct) => throw new NotImplementedException();
         public Task<bool> UpdateVfsRefAsync(long id, string vfsAppId, long processedBy, CancellationToken ct) => throw new NotImplementedException();
@@ -237,10 +239,13 @@ public sealed class VisaPortalSyncTests
 
         var mon6 = await db.VisaMonitoringStates.FirstAsync(m => m.EntityId == 6 && m.ApplicantId == null);
         Assert.True(mon6.RequiresManualReview);
+        Assert.Equal("IdentityMismatch", mon6.LastFailureOutcome);
+        Assert.Equal("Mismatch", mon6.LastFailureMessage);
 
         // #1 is Approved (payment-required stage), so monitoring MUST remain enabled with NextCheckAtUtc scheduled until Printed
         var mon1 = await db.VisaMonitoringStates.FirstAsync(m => m.EntityId == 1 && m.ApplicantId == null);
         Assert.True(mon1.MonitoringEnabled);
+        Assert.Null(mon1.LastFailureMessage);
         Assert.NotNull(mon1.NextCheckAtUtc);
 
         // Verify InternalVisaStatusProjectionService sets CheckedByAi = true for batch items
@@ -310,5 +315,73 @@ public sealed class VisaPortalSyncTests
         checker.CheckedRefs.Clear();
         await svc.RunDueBatchAsync(null, null, CancellationToken.None);
         Assert.DoesNotContain("910001", checker.CheckedRefs);
+    }
+
+    [Fact]
+    public async Task MissingDetailsFilterAndResetCooldown_FiltersMissingDetailsAndResetsNextCheck()
+    {
+        var (db, readDb) = CreateDbs();
+        await using var _write = db;
+        await using var _read = readDb;
+        var sales = new FakeSalesClient();
+        var checker = new StubCheckerClient
+        {
+            Handler = _ => new OperationsVisaCheckResponse(true, "Success", "Under Review", "Submitted", "url", DateTime.UtcNow, 15, false, true, null, "Under Review")
+        };
+
+        // #20 missing DOB/Nationality -> MissingApplicantData
+        sales.Summaries.Add(new VisaApplicationSummaryResponse { Id = 20, DocumentNumber = "TXS-BH-20", CountryName = "Bahrain", VisaPackName = "Bahrain 14D", ClientType = "customer", ProcessingStatus = "Govt Portal Processing", PaymentStatus = "success" });
+        sales.Details[20] = new VisaApplicationDetailResponse
+        {
+            Id = 20,
+            DocumentNumber = "TXS-BH-20",
+            CountryName = "Bahrain",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Govt Portal Processing",
+            PaymentStatus = "success",
+            Applicants = { MakeApplicant(301, "P30001", "Indian", "920001") with { Nationality = null, Dob = null } }
+        };
+
+        // #21 valid Under Review visa
+        sales.Summaries.Add(new VisaApplicationSummaryResponse { Id = 21, DocumentNumber = "TXS-BH-21", CountryName = "Bahrain", VisaPackName = "Bahrain 14D", ClientType = "customer", ProcessingStatus = "Govt Portal Processing", PaymentStatus = "success" });
+        sales.Details[21] = new VisaApplicationDetailResponse
+        {
+            Id = 21,
+            DocumentNumber = "TXS-BH-21",
+            CountryName = "Bahrain",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Govt Portal Processing",
+            PaymentStatus = "success",
+            Applicants = { MakeApplicant(302, "P30002", "Indian", "920002") }
+        };
+
+        var opts = new TestOptionsMonitor<VisaAgentOptions>(new VisaAgentOptions
+        {
+            PortalSync = new VisaPortalSyncOptions { Enabled = true, BatchSize = 20, DelayBetweenChecksMs = 0, PerVisaCooldownMinutes = 120 }
+        });
+
+        var svc = new VisaPortalSyncService(db, sales, checker, new NoopAssignmentService(), new NoopViewHistoryService(), opts, NullLogger<VisaPortalSyncService>.Instance);
+        await svc.RunDueBatchAsync(null, null, CancellationToken.None);
+
+        var querySvc = new VisaAgentQueryService(readDb, sales, new NoopAssignmentService(), new NoopViewHistoryService(), opts);
+        var missingRes = await querySvc.GetSystemTrackedVisasAsync(filter: "missing", search: null, page: 1, pageSize: 20, CancellationToken.None);
+        Assert.Equal(1, missingRes.Counts.MissingDetailsCount);
+        Assert.Single(missingRes.Items);
+        Assert.Equal(20L, missingRes.Items[0].EntityId);
+        Assert.Equal("MissingApplicantData", missingRes.Items[0].LastFailureOutcome);
+        Assert.False(missingRes.Items[0].IsDueNow);
+
+        // Operator fills details and saves with Reset Next Check
+        var resetCount = await svc.ResetMonitoringCooldownForVisaAsync(20L, 301L, CancellationToken.None);
+        Assert.True(resetCount >= 1);
+
+        var afterMissing = await querySvc.GetSystemTrackedVisasAsync(filter: "missing", search: null, page: 1, pageSize: 20, CancellationToken.None);
+        Assert.Equal(0, afterMissing.Counts.MissingDetailsCount);
+        Assert.Empty(afterMissing.Items);
+
+        var dueRes = await querySvc.GetSystemTrackedVisasAsync(filter: "due", search: null, page: 1, pageSize: 20, CancellationToken.None);
+        Assert.Contains(dueRes.Items, x => x.EntityId == 20L && x.IsDueNow && !x.RequiresManualReview && x.ConsecutiveFailures == 0);
     }
 }

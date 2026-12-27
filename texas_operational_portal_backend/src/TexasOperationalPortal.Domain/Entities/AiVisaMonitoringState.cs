@@ -16,5 +16,7 @@ public sealed class AiVisaMonitoringState
     public bool MonitoringEnabled { get; set; } = false;
     public bool RequiresManualReview { get; set; } = false;
     public int ConsecutiveFailures { get; set; }
+    public string? LastFailureOutcome { get; set; }
+    public string? LastFailureMessage { get; set; }
     public byte[] RowVersion { get; set; } = new byte[] { 1, 0, 0, 0, 0, 0, 0, 0 };
 }

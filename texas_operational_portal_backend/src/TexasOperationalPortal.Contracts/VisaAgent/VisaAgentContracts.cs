@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 
 namespace TexasOperationalPortal.Contracts.VisaAgent;
 
@@ -13,8 +14,97 @@ public sealed record VisaAgentMonitoringConfigSummaryDto(
     bool AllowAutomaticVisaRejection,
     int TimeoutSeconds,
     int ContextLength,
-    int MaxConcurrentRequests
+    int MaxConcurrentRequests,
+    bool PortalSyncEnabled = false,
+    int PortalSyncPollIntervalMinutes = 5,
+    int PortalSyncCooldownMinutes = 120,
+    int PortalSyncBatchSize = 15,
+    int PortalSyncDelayMs = 1000,
+    int LiveCheckerTimeoutSeconds = 60,
+    bool AutoMoveToGovtProcessing = true,
+    bool AutoApplyApproval = true,
+    bool AutoApplyPrinted = true,
+    bool AutoApplyRejection = true
 );
+
+public sealed record VisaAgentSettingsResponse(
+    bool PortalSyncEnabled,
+    int PollIntervalMinutes,
+    int PerVisaCooldownMinutes,
+    int BatchSize,
+    int DelayBetweenChecksMs,
+    int LiveCheckerTimeoutSeconds,
+    bool AutoMoveToGovtProcessing,
+    bool AutoApplyApproval,
+    bool AutoApplyPrinted,
+    bool AutoApplyRejection,
+    bool AgentEnabled,
+    int OllamaTimeoutSeconds,
+    int OllamaContextLength,
+    int OllamaMaxConcurrentRequests,
+    int MonitoringMaxRetries,
+    bool IsCustomized,
+    DateTime? UpdatedAtUtc,
+    long? UpdatedByUserId,
+    DateTime? ScheduledTurnOffAtUtc = null,
+    bool DailyQuietHoursEnabled = false,
+    string? QuietHoursStartBahrain = null,
+    string? QuietHoursEndBahrain = null,
+    bool IsCurrentlyInQuietHours = false,
+    DateTime? QuietHoursResumeAtUtc = null,
+    bool IsEffectivelyPaused = false
+);
+
+public sealed class UpdateVisaTrackingStateRequest
+{
+    public bool Enabled { get; set; }
+    public DateTime? ScheduledTurnOffAtUtc { get; set; }
+    public bool PreserveScheduledTurnOff { get; set; } = false;
+}
+
+public sealed class UpdateVisaAgentSettingsRequest
+{
+    public bool PortalSyncEnabled { get; set; }
+
+    [Range(1, 1440)]
+    public int PollIntervalMinutes { get; set; } = 5;
+
+    [Range(5, 1440)]
+    public int PerVisaCooldownMinutes { get; set; } = 120;
+
+    [Range(1, 100)]
+    public int BatchSize { get; set; } = 15;
+
+    [Range(0, 10000)]
+    public int DelayBetweenChecksMs { get; set; } = 1000;
+
+    [Range(10, 300)]
+    public int LiveCheckerTimeoutSeconds { get; set; } = 60;
+
+    public bool AutoMoveToGovtProcessing { get; set; } = true;
+    public bool AutoApplyApproval { get; set; } = true;
+    public bool AutoApplyPrinted { get; set; } = true;
+    public bool AutoApplyRejection { get; set; } = true;
+
+    public bool AgentEnabled { get; set; }
+
+    [Range(5, 600)]
+    public int OllamaTimeoutSeconds { get; set; } = 120;
+
+    [Range(512, 32768)]
+    public int OllamaContextLength { get; set; } = 4096;
+
+    [Range(1, 8)]
+    public int OllamaMaxConcurrentRequests { get; set; } = 1;
+
+    [Range(0, 10)]
+    public int MonitoringMaxRetries { get; set; } = 3;
+
+    public DateTime? ScheduledTurnOffAtUtc { get; set; }
+    public bool DailyQuietHoursEnabled { get; set; }
+    public string? QuietHoursStartBahrain { get; set; }
+    public string? QuietHoursEndBahrain { get; set; }
+}
 
 public sealed record VisaAgentHealthResponse(
     bool AgentEnabled,
@@ -173,7 +263,8 @@ public sealed record SystemTrackedVisaCountsDto(
     int AwaitingPrintCount,
     int PrintedCount,
     int RejectedCount,
-    int ManualReviewCount
+    int ManualReviewCount,
+    int MissingDetailsCount = 0
 );
 
 public sealed record SystemTrackedVisaItemDto(
@@ -197,7 +288,9 @@ public sealed record SystemTrackedVisaItemDto(
     DateTime? LastAttemptAtUtc,
     DateTime? LastSuccessfulCheckAtUtc,
     DateTime? NextCheckAtUtc,
-    DateTime? CreatedAtUtc
+    DateTime? CreatedAtUtc,
+    string? LastFailureOutcome = null,
+    string? LastFailureMessage = null
 );
 
 public sealed record SystemTrackedVisaListResponse(

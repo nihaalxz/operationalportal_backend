@@ -24,22 +24,27 @@ public sealed class OperationsVisaCheckerClient : IOperationsVisaCheckerClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IOptionsMonitor<VisaAgentOptions> _options;
     private readonly ILogger<OperationsVisaCheckerClient> _logger;
+    private readonly IVisaAgentSettingsService? _settingsService;
 
     public OperationsVisaCheckerClient(
         IHttpClientFactory httpClientFactory,
         IOptionsMonitor<VisaAgentOptions> options,
-        ILogger<OperationsVisaCheckerClient> logger)
+        ILogger<OperationsVisaCheckerClient> logger,
+        IVisaAgentSettingsService? settingsService = null)
     {
         _httpClientFactory = httpClientFactory;
         _options = options;
         _logger = logger;
+        _settingsService = settingsService;
     }
 
     public async Task<OperationsVisaCheckResponse> CheckLiveAsync(
         OperationsVisaCheckRequest request,
         CancellationToken ct = default)
     {
-        var syncOpts = _options.CurrentValue.PortalSync;
+        var syncOpts = _settingsService != null
+            ? (await _settingsService.GetEffectiveOptionsAsync(ct)).PortalSync
+            : _options.CurrentValue.PortalSync;
         var baseUrl = syncOpts.LiveCheckerBaseUrl?.Trim().TrimEnd('/');
         var apiKey = syncOpts.LiveCheckerApiKey;
 

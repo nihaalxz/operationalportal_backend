@@ -38,6 +38,16 @@ public sealed record MarkVisaPrintedResult(
     int StatusCode,
     string? Message);
 
+public sealed record UpdateApplicantDetailsResult(
+    bool Success,
+    long? VisaApplicationId = null);
+
+public sealed record ApplicantPassportScanResult(
+    bool Success,
+    int StatusCode,
+    string? Message,
+    ApplicantPassportOcrResponse? Data = null);
+
 public sealed record BatchProcessingStatusLookupItem(
     string ServiceType,
     long EntityId);
@@ -87,6 +97,8 @@ public interface ISalesOperationsClient
     Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default);
     Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct);
     Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct);
+    Task<UpdateApplicantDetailsResult> UpdateApplicantDetailsWithResultAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct = default);
+    Task<ApplicantPassportScanResult> ScanApplicantPassportAsync(long applicantId, CancellationToken ct = default);
 
     // ─── VFS Actions ───
     Task<bool> ProcessVfsAsync(long id, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default);

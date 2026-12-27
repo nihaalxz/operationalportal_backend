@@ -22,6 +22,7 @@ public interface IOperationalDbContext
     DbSet<AiVisaAgentSource> VisaAgentSources { get; }
     DbSet<AiVisaStatusHistory> VisaStatusHistories { get; }
     DbSet<AiVisaMonitoringState> VisaMonitoringStates { get; }
+    DbSet<AiVisaAgentSettings> VisaAgentSettings { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken);
 }

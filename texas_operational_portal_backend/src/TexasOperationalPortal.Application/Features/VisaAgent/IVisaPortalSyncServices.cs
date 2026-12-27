@@ -68,4 +68,9 @@ public interface IVisaPortalSyncService
         long entityId,
         long? triggeredByUserId = null,
         CancellationToken ct = default);
+
+    Task<int> ResetMonitoringCooldownForVisaAsync(
+        long visaApplicationId,
+        long? applicantId = null,
+        CancellationToken ct = default);
 }
