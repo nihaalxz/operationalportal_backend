@@ -436,6 +436,16 @@ public class VisaAgentEndpointsTests : IClassFixture<OperationalApiTestFactory>,
         Assert.Equal("MissingApplicantData", printedRow.LastFailureOutcome);
         Assert.Equal("Missing numeric Bahrain Govt Application Number.", printedRow.LastFailureMessage);
         Assert.False(printedRow.IsDueNow);
+        Assert.Equal(new[] { "Salesman One", "Salesman Two" }, allPayload.Salesmen);
+
+        var salesmanRes = await _client.GetAsync("/api/visa-agent/portal-sync/visas?filter=all&salesman=Salesman%20One");
+        Assert.Equal(HttpStatusCode.OK, salesmanRes.StatusCode);
+        var salesmanPayload = await salesmanRes.Content.ReadFromJsonAsync<SystemTrackedVisaListResponse>();
+        Assert.NotNull(salesmanPayload);
+        var bySalesmanRow = Assert.Single(salesmanPayload!.Items);
+        Assert.Equal(101, bySalesmanRow.EntityId);
+        Assert.Equal(1, salesmanPayload.Counts.TotalBahrainCount);
+        Assert.Equal(new[] { "Salesman One", "Salesman Two" }, salesmanPayload.Salesmen);
     }
 
     [Fact]

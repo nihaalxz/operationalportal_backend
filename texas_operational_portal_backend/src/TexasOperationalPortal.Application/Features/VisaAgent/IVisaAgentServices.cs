@@ -133,5 +133,6 @@ public interface IVisaAgentQueryService
         string? search = null,
         int page = 1,
         int pageSize = 20,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? salesman = null);
 }

@@ -299,5 +299,6 @@ public sealed record SystemTrackedVisaListResponse(
     int Page,
     int PageSize,
     int TotalPages,
-    SystemTrackedVisaCountsDto Counts
+    SystemTrackedVisaCountsDto Counts,
+    IReadOnlyList<string>? Salesmen = null
 );

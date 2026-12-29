@@ -486,4 +486,30 @@ public sealed class VisaPortalSyncTests
         Assert.Equal(new[] { 30L }, sales.PrintedIds);
         Assert.Equal(new[] { "930001" }, checker.CheckedRefs);
     }
+
+    [Fact]
+    public async Task GetSystemTrackedVisasAsync_FiltersBySalesman_AndReturnsFullSalesmenList()
+    {
+        var (_, readDb) = CreateDbs();
+        await using var _read = readDb;
+        var sales = new FakeSalesClient();
+
+        sales.Summaries.AddRange(new[]
+        {
+            new VisaApplicationSummaryResponse { Id = 41, DocumentNumber = "TXSVISA-41", SalesmanName = "Sharafudheen Thayyil", CountryName = "Bahrain", VisaPackName = "Bahrain 14D", ClientType = "customer", ProcessingStatus = "Approved", PaymentStatus = "Paid" },
+            new VisaApplicationSummaryResponse { Id = 42, DocumentNumber = "TXSVISA-42", SalesmanName = "Afsal K", CountryName = "Bahrain", VisaPackName = "Bahrain 14D", ClientType = "customer", ProcessingStatus = "Printed", PaymentStatus = "Paid" },
+            new VisaApplicationSummaryResponse { Id = 43, DocumentNumber = "TXSVISA-43", SalesmanName = "Sharafudheen Thayyil", CountryName = "Bahrain", VisaPackName = "Bahrain 1Y", ClientType = "customer", ProcessingStatus = "Govt Portal Processing", PaymentStatus = "Paid" }
+        });
+
+        var opts = new TestOptionsMonitor<VisaAgentOptions>(new VisaAgentOptions());
+        var querySvc = new VisaAgentQueryService(readDb, sales, new NoopAssignmentService(), new NoopViewHistoryService(), opts);
+
+        var filtered = await querySvc.GetSystemTrackedVisasAsync(filter: "all", search: null, page: 1, pageSize: 20, CancellationToken.None, salesman: "sharafudheen thayyil");
+
+        Assert.Equal(2, filtered.TotalCount);
+        Assert.Equal(2, filtered.Counts.TotalBahrainCount);
+        Assert.Equal(1, filtered.Counts.AwaitingPrintCount);
+        Assert.All(filtered.Items, i => Assert.Equal("Sharafudheen Thayyil", i.SalesmanName));
+        Assert.Equal(new[] { "Afsal K", "Sharafudheen Thayyil" }, filtered.Salesmen);
+    }
 }

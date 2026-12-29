@@ -402,7 +402,8 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
         string? search = null,
         int page = 1,
         int pageSize = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? salesman = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -444,7 +445,8 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 page,
                 pageSize,
                 0,
-                new SystemTrackedVisaCountsDto(0, 0, 0, 0, 0, 0, 0));
+                new SystemTrackedVisaCountsDto(0, 0, 0, 0, 0, 0, 0),
+                Array.Empty<string>());
         }
 
         var ids = rawById.Keys.ToList();
@@ -547,23 +549,35 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
             string.Equals(r.LastFailureOutcome, "MissingApplicantData", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(r.LastFailureOutcome, "MISSING_ENQUIRY_FIELDS", StringComparison.OrdinalIgnoreCase);
 
+        var distinctSalesmen = rows
+            .Select(r => r.SalesmanName?.Trim())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var scopedRows = string.IsNullOrWhiteSpace(salesman)
+            ? rows
+            : rows.Where(r => string.Equals(r.SalesmanName?.Trim(), salesman.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
         var counts = new SystemTrackedVisaCountsDto(
-            TotalBahrainCount: rows.Count,
-            DueNowCount: rows.Count(r => r.IsDueNow),
-            MonitoringActiveCount: rows.Count(r =>
+            TotalBahrainCount: scopedRows.Count,
+            DueNowCount: scopedRows.Count(r => r.IsDueNow),
+            MonitoringActiveCount: scopedRows.Count(r =>
             {
                 var p = Norm(r.ProcessingStatus);
                 var g = Norm(r.GovernmentStatus);
                 return p is "operator work complete" or "govt portal processing" or "approved" && g != "printed";
             }),
-            AwaitingPrintCount: rows.Count(r => Norm(r.ProcessingStatus) == "approved"),
-            PrintedCount: rows.Count(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
-            RejectedCount: rows.Count(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
-            ManualReviewCount: rows.Count(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
-            MissingDetailsCount: rows.Count(IsMissingDetails)
+            AwaitingPrintCount: scopedRows.Count(r => Norm(r.ProcessingStatus) == "approved"),
+            PrintedCount: scopedRows.Count(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
+            RejectedCount: scopedRows.Count(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
+            ManualReviewCount: scopedRows.Count(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
+            MissingDetailsCount: scopedRows.Count(IsMissingDetails)
         );
 
-        IEnumerable<SystemTrackedVisaItemDto> filtered = rows;
+        IEnumerable<SystemTrackedVisaItemDto> filtered = scopedRows;
         var normFilter = Norm(filter);
         if (!string.IsNullOrWhiteSpace(normFilter) && normFilter != "all")
         {
@@ -624,7 +638,8 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
             page,
             pageSize,
             totalPages,
-            counts);
+            counts,
+            distinctSalesmen);
     }
 
     private async Task<List<long>> GetOwnedVisaEntityIdsAsync(long currentUserId, CancellationToken ct)

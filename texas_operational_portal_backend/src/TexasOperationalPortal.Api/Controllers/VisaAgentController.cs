@@ -274,12 +274,13 @@ public sealed class VisaAgentController : ControllerBase
         [FromQuery] string? search = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] string? salesman = null,
         CancellationToken ct = default)
     {
         if (page < 1 || pageSize is < 1 or > 100)
             return BadRequest(new { message = "Invalid paging parameters." });
 
-        var res = await _queryService.GetSystemTrackedVisasAsync(filter, search, page, pageSize, ct);
+        var res = await _queryService.GetSystemTrackedVisasAsync(filter, search, page, pageSize, ct, salesman);
         return Ok(res);
     }
 
