@@ -43,6 +43,11 @@ public sealed record MarkVisaNeedsCorrectionResult(
     int StatusCode,
     string? Message);
 
+public sealed record ProcessVisaResult(
+    bool Success,
+    int StatusCode,
+    string? Message);
+
 public sealed record UpdateApplicantDetailsResult(
     bool Success,
     long? VisaApplicationId = null);
@@ -92,6 +97,9 @@ public interface ISalesOperationsClient
 
     // ─── Visa Actions ───
     Task<bool> UpdateVisaIdAsync(long firstApplicantId, string visaAppId, decimal? govtFeeAmount, string? govtFeeTransactionNo, FileStreamInput? govtFeePaymentProof, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default);
+    Task<ProcessVisaResult> UpdateVisaIdWithResultAsync(long firstApplicantId, string visaAppId, decimal? govtFeeAmount, string? govtFeeTransactionNo, FileStreamInput? govtFeePaymentProof, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default)
+        => UpdateVisaIdAsync(firstApplicantId, visaAppId, govtFeeAmount, govtFeeTransactionNo, govtFeePaymentProof, govtFees, govtFeeProofs, processedBy, isAdditive, ct)
+            .ContinueWith(t => new ProcessVisaResult(t.Result, t.Result ? 200 : 500, t.Result ? null : "Failed to update visa processing state on sales service."), ct);
     Task<bool> EditVisaIdAsync(long firstApplicantId, string visaAppId, long processedBy, CancellationToken ct);
     Task<bool> ApproveVisaAsync(long id, FileStreamInput? visaDoc, string? note, long processedBy, CancellationToken ct);
     Task<bool> MarkVisaRejectPendingAsync(long id, string note, long processedBy, CancellationToken ct);
@@ -119,8 +127,9 @@ public interface ISalesOperationsClient
     Task<bool> UpdateHolidayRefAsync(long id, long processedBy, CancellationToken ct);
     Task<bool> UploadHolidayDocsAsync(long id, List<KeyValuePair<string, FileStreamInput>> documents, CancellationToken ct);
 
-    // ─── Suppliers ───
+    // ─── Suppliers & Banks ───
     Task<List<SupplierResponse>> GetSuppliersAsync(CancellationToken ct);
+    Task<List<OperationsBankResponse>> GetOperationsBanksAsync(CancellationToken ct) => Task.FromResult(new List<OperationsBankResponse>());
     Task<bool> CloseVisaOperationAsync(long id, CancellationToken ct = default);
     Task<bool> CloseVfsOperationAsync(long id, CancellationToken ct = default);
     Task<bool> CloseHolidayOperationAsync(long id, CancellationToken ct = default);

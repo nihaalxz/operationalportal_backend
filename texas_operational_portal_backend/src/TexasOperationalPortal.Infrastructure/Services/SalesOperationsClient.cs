@@ -199,6 +199,13 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
 
     public async Task<bool> UpdateVisaIdAsync(long firstApplicantId, string visaAppId, decimal? govtFeeAmount, string? govtFeeTransactionNo, FileStreamInput? govtFeePaymentProof, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default)
     {
+        var result = await UpdateVisaIdWithResultAsync(
+            firstApplicantId, visaAppId, govtFeeAmount, govtFeeTransactionNo, govtFeePaymentProof, govtFees, govtFeeProofs, processedBy, isAdditive, ct);
+        return result.Success;
+    }
+
+    public async Task<ProcessVisaResult> UpdateVisaIdWithResultAsync(long firstApplicantId, string visaAppId, decimal? govtFeeAmount, string? govtFeeTransactionNo, FileStreamInput? govtFeePaymentProof, List<KeyValuePair<string, string>> govtFees, List<FileStreamInput> govtFeeProofs, long processedBy, bool isAdditive = false, CancellationToken ct = default)
+    {
         AddCorrelationIdHeader();
         var url = $"api/internal/operations/sales-visa/applicants/{firstApplicantId}/update-visa-id";
         using var multipart = new MultipartFormDataContent();
@@ -216,7 +223,13 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         AddGovtFeesToMultipart(multipart, govtFees, govtFeeProofs);
 
         var response = await _client.PostAsync(url, multipart, ct);
-        return response.IsSuccessStatusCode;
+        if (response.IsSuccessStatusCode)
+        {
+            return new ProcessVisaResult(true, (int)response.StatusCode, null);
+        }
+
+        var errMsg = await ReadErrorMessageAsync(response, ct);
+        return new ProcessVisaResult(false, (int)response.StatusCode, errMsg ?? $"Sales service returned {(int)response.StatusCode}");
     }
 
     public async Task<bool> EditVisaIdAsync(long firstApplicantId, string visaAppId, long processedBy, CancellationToken ct)
@@ -449,6 +462,10 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
                 {
                     "amount" => "Amount",
                     "supplier_id" or "supplierid" => "SupplierId",
+                    "supplier_name" or "suppliername" => "SupplierName",
+                    "source_bank_id" or "sourcebankid" => "SourceBankId",
+                    "source_bank_name" or "sourcebankname" => "SourceBankName",
+                    "pay_immediately_from_bank" or "payimmediatelyfrombank" => "PayImmediatelyFromBank",
                     "transaction_no" or "transactionno" => "TransactionNo",
                     "govt_fee_description" or "govtfeedescription" or "description" => "GovtFeeDescription",
                     "existing_payment_proof" or "existingpaymentproof" => "ExistingPaymentProof",
@@ -471,7 +488,7 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
     {
         try
         {
-            var directRes = await _client.GetFromJsonAsync<List<SupplierResponse>>($"{_accountsBaseUrl}/api/Supplier", ct);
+            var directRes = await _client.GetFromJsonAsync<List<SupplierResponse>>($"{_accountsBaseUrl}/api/Supplier?activeOnly=true", ct);
             if (directRes != null && directRes.Count > 0) return directRes;
         }
         catch { }
@@ -484,6 +501,20 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         {
             _logger.LogError(ex, "Failed to fetch suppliers from sales service.");
             return new List<SupplierResponse>();
+        }
+    }
+
+    public async Task<List<OperationsBankResponse>> GetOperationsBanksAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await SendWithRetryAsync<List<OperationsBankResponse>>("api/internal/operations/banks/operations", HttpMethod.Get, ct)
+                ?? new List<OperationsBankResponse>();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch operations banks from sales service.");
+            return new List<OperationsBankResponse>();
         }
     }
 
@@ -548,12 +579,46 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
     {
         try
         {
-            var errObj = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(cancellationToken: ct);
-            if (errObj.ValueKind == System.Text.Json.JsonValueKind.Object)
+            var raw = (await response.Content.ReadAsStringAsync(ct)).Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+
+            try
             {
-                if (errObj.TryGetProperty("message", out var msgProp)) return msgProp.GetString();
-                if (errObj.TryGetProperty("detail", out var detProp)) return detProp.GetString();
-                if (errObj.TryGetProperty("title", out var titleProp)) return titleProp.GetString();
+                using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                var errObj = doc.RootElement;
+                if (errObj.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    if (errObj.TryGetProperty("message", out var msgProp) || errObj.TryGetProperty("Message", out msgProp))
+                        return msgProp.GetString();
+                    if (errObj.TryGetProperty("detail", out var detProp) || errObj.TryGetProperty("Detail", out detProp))
+                        return detProp.GetString();
+                    if (errObj.TryGetProperty("errors", out var errsProp) && errsProp.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        foreach (var prop in errsProp.EnumerateObject())
+                        {
+                            if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Array)
+                            {
+                                foreach (var item in prop.Value.EnumerateArray())
+                                {
+                                    var s = item.GetString();
+                                    if (!string.IsNullOrWhiteSpace(s)) return s;
+                                }
+                            }
+                        }
+                    }
+                    if (errObj.TryGetProperty("title", out var titleProp) || errObj.TryGetProperty("Title", out titleProp))
+                        return titleProp.GetString();
+                }
+                else if (errObj.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    return errObj.GetString();
+                }
+            }
+            catch
+            {
+                // Plain text response (e.g. BadRequest("..."))
+                return raw.Trim('"');
             }
         }
         catch { }

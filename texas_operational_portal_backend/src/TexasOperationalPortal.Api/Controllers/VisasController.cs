@@ -128,10 +128,46 @@ public sealed class VisasController : ControllerBase
             // Ignore if already assigned to operator
         }
 
-        var success = await _salesClient.UpdateVisaIdAsync(
+        var result = await _salesClient.UpdateVisaIdWithResultAsync(
             firstApplicantId, govAppNo, null, null, null, govtFees, govtFeeProofs, GetCurrentUserId(), false, ct);
 
-        return success ? Ok() : StatusCode(500, "Failed to update visa processing state on sales service.");
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode > 0 ? result.StatusCode : 500, new
+            {
+                message = result.Message ?? "Failed to update visa processing state on sales service."
+            });
+        }
+
+        var isDirectBankSubmission = govtFees.Any(kv =>
+            (kv.Key.Contains("pay_immediately_from_bank", StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(kv.Value, "true", StringComparison.OrdinalIgnoreCase)) ||
+            (kv.Key.Contains("source_bank_id", StringComparison.OrdinalIgnoreCase) &&
+             long.TryParse(kv.Value, out var bid) && bid > 0));
+
+        if (isDirectBankSubmission)
+        {
+            var userId = GetCurrentUserId();
+            try
+            {
+                await _assignmentService.CompleteOperationAsync("Visa", id, userId, ct);
+            }
+            catch { }
+
+            try
+            {
+                await _viewHistoryService.RecordActionAsync(
+                    userId,
+                    "Visa",
+                    id,
+                    "OperatorWorkComplete",
+                    processingStatus: "Operator Work Complete",
+                    ct: ct);
+            }
+            catch { }
+        }
+
+        return Ok();
     }
 
     [HttpPost("{id:long}/operator-complete")]

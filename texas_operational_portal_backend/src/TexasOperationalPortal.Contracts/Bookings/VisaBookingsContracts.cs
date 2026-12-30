@@ -41,7 +41,9 @@ public sealed record GovtFeeDetailResponse(
     DateTime? CreatedAt,
     long? SupplierId = null,
     string? SupplierName = null,
-    long? AccountsPaymentId = null
+    long? AccountsPaymentId = null,
+    long? SourceBankId = null,
+    string? SourceBankName = null
 );
 
 public sealed record VisaApplicationDetailResponse
