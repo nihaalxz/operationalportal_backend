@@ -264,7 +264,8 @@ public sealed record SystemTrackedVisaCountsDto(
     int PrintedCount,
     int RejectedCount,
     int ManualReviewCount,
-    int MissingDetailsCount = 0
+    int MissingDetailsCount = 0,
+    int NeedsCorrectionCount = 0
 );
 
 public sealed record SystemTrackedVisaItemDto(

@@ -38,6 +38,11 @@ public sealed record MarkVisaPrintedResult(
     int StatusCode,
     string? Message);
 
+public sealed record MarkVisaNeedsCorrectionResult(
+    bool Success,
+    int StatusCode,
+    string? Message);
+
 public sealed record UpdateApplicantDetailsResult(
     bool Success,
     long? VisaApplicationId = null);
@@ -95,6 +100,8 @@ public interface ISalesOperationsClient
     Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
     Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
     Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default);
+    Task<MarkVisaNeedsCorrectionResult> MarkVisaNeedsCorrectionAsync(long id, string? note, long processedBy, CancellationToken ct = default)
+        => Task.FromResult(new MarkVisaNeedsCorrectionResult(true, 200, null));
     Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct);
     Task<bool> UpdateApplicantDetailsAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct);
     Task<UpdateApplicantDetailsResult> UpdateApplicantDetailsWithResultAsync(long applicantId, UpdateVisaApplicantDetailsRequest request, CancellationToken ct = default);

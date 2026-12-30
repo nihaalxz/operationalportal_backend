@@ -315,6 +315,20 @@ public sealed class SalesOperationsClient : ISalesOperationsClient
         return new MarkVisaPrintedResult(false, (int)response.StatusCode, message ?? $"Sales service returned {(int)response.StatusCode}");
     }
 
+    public async Task<MarkVisaNeedsCorrectionResult> MarkVisaNeedsCorrectionAsync(long id, string? note, long processedBy, CancellationToken ct = default)
+    {
+        AddCorrelationIdHeader();
+        var url = $"api/internal/operations/sales-visa/applications/{id}/needs-correction";
+        var response = await _client.PostAsJsonAsync(url, new { descNote = note, processedBy }, ct);
+        if (response.IsSuccessStatusCode)
+        {
+            return new MarkVisaNeedsCorrectionResult(true, (int)response.StatusCode, null);
+        }
+
+        var message = await ReadErrorMessageAsync(response, ct);
+        return new MarkVisaNeedsCorrectionResult(false, (int)response.StatusCode, message ?? $"Sales service returned {(int)response.StatusCode}");
+    }
+
     public async Task<bool> UpdateVisaPayableAmountAsync(long id, decimal payableAmount, CancellationToken ct)
     {
         AddCorrelationIdHeader();

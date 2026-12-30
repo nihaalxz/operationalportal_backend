@@ -75,6 +75,7 @@ public sealed class VisaPortalSyncTests
         public List<long> PrintedIds { get; } = new();
         public List<long> RejectedPendingIds { get; } = new();
         public List<long> MovedGovtProcessingIds { get; } = new();
+        public List<long> NeedsCorrectionIds { get; } = new();
 
         public Task<PagedResponse<VisaApplicationSummaryResponse>> GetVisaApplicationsAsync(int page, int pageSize, string? status, string? search, CancellationToken ct)
         {
@@ -110,6 +111,21 @@ public sealed class VisaPortalSyncTests
         {
             PrintedIds.Add(id);
             return Task.FromResult(new MarkVisaPrintedResult(true, 200, "ok"));
+        }
+
+        public Task<MarkVisaNeedsCorrectionResult> MarkVisaNeedsCorrectionAsync(long id, string? note, long processedBy, CancellationToken ct = default)
+        {
+            NeedsCorrectionIds.Add(id);
+            if (Summaries.FirstOrDefault(s => s.Id == id) is { } sum)
+            {
+                Summaries.Remove(sum);
+                Summaries.Add(sum with { ProcessingStatus = "Needs Correction" });
+            }
+            if (Details.TryGetValue(id, out var det))
+            {
+                Details[id] = det with { ProcessingStatus = "Needs Correction" };
+            }
+            return Task.FromResult(new MarkVisaNeedsCorrectionResult(true, 200, "ok"));
         }
 
         public Task<OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(CancellationToken ct) => throw new NotImplementedException();
@@ -511,5 +527,75 @@ public sealed class VisaPortalSyncTests
         Assert.Equal(1, filtered.Counts.AwaitingPrintCount);
         Assert.All(filtered.Items, i => Assert.Equal("Sharafudheen Thayyil", i.SalesmanName));
         Assert.Equal(new[] { "Afsal K", "Sharafudheen Thayyil" }, filtered.Salesmen);
+    }
+
+    [Fact]
+    public async Task SyncSingleVisaAsync_WhenNpraNeedsCorrection_UpdatesErpStatusKeepPollingAndTransitionsBack()
+    {
+        var (writeDb, readDb) = CreateDbs();
+        await using var _write = writeDb;
+        await using var _read = readDb;
+
+        var sales = new FakeSalesClient();
+        sales.Summaries.Add(new VisaApplicationSummaryResponse
+        {
+            Id = 55,
+            DocumentNumber = "TXSVISA438800",
+            SalesmanName = "Tester",
+            CountryName = "Bahrain",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Govt Portal Processing",
+            PaymentStatus = "Paid"
+        });
+        sales.Details[55] = new VisaApplicationDetailResponse
+        {
+            Id = 55,
+            DocumentNumber = "TXSVISA438800",
+            CountryName = "Bahrain",
+            VisaPackName = "Bahrain 14D",
+            ClientType = "customer",
+            ProcessingStatus = "Govt Portal Processing",
+            PaymentStatus = "Paid",
+            Applicants = { MakeApplicant(5501, "AN670161", "India", "9600370") }
+        };
+
+        var checkPhase = 0;
+        var checker = new StubCheckerClient
+        {
+            Handler = _ => checkPhase == 0
+                ? new OperationsVisaCheckResponse(true, "Success", "Needs Correction", "The application has been sent back by NPRA for correction.", "https://www.evisa.gov.bh/VISA/visaInput", DateTime.UtcNow, 100, true, true, null, "Needs Correction")
+                : new OperationsVisaCheckResponse(true, "Success", "Under Review", "This visa has not yet been approved.", "https://www.evisa.gov.bh/VISA/visaInput", DateTime.UtcNow, 100, true, true, null, "Under Review")
+        };
+
+        var opts = new TestOptionsMonitor<VisaAgentOptions>(new VisaAgentOptions());
+        var syncSvc = new VisaPortalSyncService(writeDb, sales, checker, new NoopAssignmentService(), new NoopViewHistoryService(), opts, NullLogger<VisaPortalSyncService>.Instance);
+        var querySvc = new VisaAgentQueryService(readDb, sales, new NoopAssignmentService(), new NoopViewHistoryService(), opts);
+
+        var firstResult = await syncSvc.SyncSingleVisaAsync(55, 1, CancellationToken.None);
+        Assert.NotNull(firstResult);
+        Assert.Equal("Success", firstResult!.Outcome);
+        Assert.Equal("Needs Correction", firstResult.DetectedGovernmentStatus);
+        Assert.Equal("Needs Correction", firstResult.AppliedProcessingStatus);
+        Assert.Contains(55L, sales.NeedsCorrectionIds);
+
+        var monState = writeDb.VisaMonitoringStates.Single(m => m.EntityId == 55 && m.ApplicantId == null);
+        Assert.Equal("Needs Correction", monState.GovernmentStatus);
+        Assert.True(monState.MonitoringEnabled);
+        Assert.False(monState.RequiresManualReview);
+        Assert.Equal(0, monState.ConsecutiveFailures);
+
+        var filtered = await querySvc.GetSystemTrackedVisasAsync("needs_correction", null, 1, 20, CancellationToken.None);
+        Assert.Equal(1, filtered.TotalCount);
+        Assert.Equal(1, filtered.Counts.NeedsCorrectionCount);
+        Assert.Equal("Needs Correction", Assert.Single(filtered.Items).GovernmentStatus);
+
+        // Once corrected on NPRA, next check seeing Under Review moves ERP status back to Govt Portal Processing
+        checkPhase = 1;
+        var secondResult = await syncSvc.SyncSingleVisaAsync(55, 1, CancellationToken.None);
+        Assert.NotNull(secondResult);
+        Assert.Equal("Under Review", secondResult!.DetectedGovernmentStatus);
+        Assert.Equal("Govt Portal Processing", secondResult.AppliedProcessingStatus);
+        Assert.Contains(55L, sales.MovedGovtProcessingIds);
     }
 }

@@ -414,6 +414,7 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
         {
             "operator work complete",
             "govt portal processing",
+            "needs correction",
             "approved",
             "printed",
             "reject pending",
@@ -484,7 +485,7 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 : (normProc == "printed" ? "Printed" : "Unknown");
             var normGov = Norm(govStatus);
 
-            bool inActivePollStage = normProc is "operator work complete" or "govt portal processing" or "approved";
+            bool inActivePollStage = normProc is "operator work complete" or "govt portal processing" or "approved" or "needs correction";
             bool isPrinted = normProc == "printed" || normGov == "printed";
             bool isDueNow = !item.OperationClosed
                 && inActivePollStage
@@ -549,6 +550,10 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
             string.Equals(r.LastFailureOutcome, "MissingApplicantData", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(r.LastFailureOutcome, "MISSING_ENQUIRY_FIELDS", StringComparison.OrdinalIgnoreCase);
 
+        static bool IsNeedsCorrection(SystemTrackedVisaItemDto r) =>
+            Norm(r.ProcessingStatus) == "needs correction" ||
+            Norm(r.GovernmentStatus) == "needs correction";
+
         var distinctSalesmen = rows
             .Select(r => r.SalesmanName?.Trim())
             .Where(s => !string.IsNullOrWhiteSpace(s))
@@ -568,13 +573,14 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
             {
                 var p = Norm(r.ProcessingStatus);
                 var g = Norm(r.GovernmentStatus);
-                return p is "operator work complete" or "govt portal processing" or "approved" && g != "printed";
+                return p is "operator work complete" or "govt portal processing" or "approved" or "needs correction" && g != "printed";
             }),
             AwaitingPrintCount: scopedRows.Count(r => Norm(r.ProcessingStatus) == "approved"),
             PrintedCount: scopedRows.Count(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
             RejectedCount: scopedRows.Count(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
             ManualReviewCount: scopedRows.Count(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
-            MissingDetailsCount: scopedRows.Count(IsMissingDetails)
+            MissingDetailsCount: scopedRows.Count(IsMissingDetails),
+            NeedsCorrectionCount: scopedRows.Count(IsNeedsCorrection)
         );
 
         IEnumerable<SystemTrackedVisaItemDto> filtered = scopedRows;
@@ -588,11 +594,12 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 {
                     var p = Norm(r.ProcessingStatus);
                     var g = Norm(r.GovernmentStatus);
-                    return p is "operator work complete" or "govt portal processing" or "approved" && g != "printed";
+                    return p is "operator work complete" or "govt portal processing" or "approved" or "needs correction" && g != "printed";
                 }),
                 "approved" => filtered.Where(r => Norm(r.ProcessingStatus) == "approved"),
                 "printed" => filtered.Where(r => Norm(r.ProcessingStatus) == "printed" || Norm(r.GovernmentStatus) == "printed"),
                 "rejected" => filtered.Where(r => Norm(r.ProcessingStatus) is "reject pending" or "rejected" || Norm(r.GovernmentStatus) == "rejected"),
+                "needscorrection" or "needs correction" => filtered.Where(IsNeedsCorrection),
                 "missing" or "missingdetails" or "missingapplicantdata" => filtered.Where(IsMissingDetails),
                 "failed" or "manualreview" => filtered.Where(r => r.RequiresManualReview || r.ConsecutiveFailures > 0),
                 _ => filtered
@@ -618,6 +625,7 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
 
         var ordered = filtered
             .OrderByDescending(r => r.IsDueNow)
+            .ThenByDescending(IsNeedsCorrection)
             .ThenByDescending(r => r.RequiresManualReview || r.ConsecutiveFailures > 0)
             .ThenByDescending(r => Norm(r.ProcessingStatus) == "approved")
             .ThenByDescending(r => r.LastAttemptAtUtc ?? DateTime.MinValue)

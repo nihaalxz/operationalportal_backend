@@ -241,7 +241,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
     {
         var raw = new Dictionary<long, VisaApplicationSummaryResponse>();
 
-        foreach (var statusQuery in new[] { "operator work complete", "govt portal processing", "approved" })
+        foreach (var statusQuery in new[] { "operator work complete", "govt portal processing", "approved", "needs correction" })
         {
             for (int page = 1; page <= 5; page++)
             {
@@ -324,7 +324,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         }
 
         var normProc = NormalizeStatus(details.ProcessingStatus);
-        if (normProc is not ("operator work complete" or "govt portal processing" or "approved"))
+        if (normProc is not ("operator work complete" or "govt portal processing" or "approved" or "needs correction"))
         {
             return (new VisaPortalSyncItemResult(details.Id, details.DocumentNumber, "SkippedStatus", null, details.ProcessingStatus, $"Current status '{details.ProcessingStatus}' is outside automated portal check stages."), false);
         }
@@ -399,6 +399,10 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             r.Response.Success && r.Response.IdentityMatched &&
             string.Equals(r.Response.GovernmentStatus, "Rejected", StringComparison.OrdinalIgnoreCase));
 
+        bool anyNeedsCorrection = applicantResults.Any(r =>
+            r.Response.Success && r.Response.IdentityMatched &&
+            string.Equals(r.Response.GovernmentStatus, "Needs Correction", StringComparison.OrdinalIgnoreCase));
+
         bool allPrinted = applicantResults.Count == details.Applicants.Count &&
             applicantResults.All(r =>
                 r.Response.Success && r.Response.IdentityMatched &&
@@ -419,6 +423,11 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         if (anyRejected)
         {
             return (await HandleAggregateDecisionAsync(details, normProc, "Rejected", opts, runId, actorUserId, ct), false);
+        }
+
+        if (anyNeedsCorrection)
+        {
+            return (await HandleNeedsCorrectionAsync(details, normProc, opts, actorUserId, ct), false);
         }
 
         if (allPrinted)
@@ -623,7 +632,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
         }
 
         string? appliedProc = null;
-        if (opts.AutoMoveToGovtProcessing && normCurrentProc == "operator work complete")
+        if (opts.AutoMoveToGovtProcessing && (normCurrentProc == "operator work complete" || normCurrentProc == "needs correction"))
         {
             var moveRes = await _salesClient.MarkVisaGovtPortalProcessingAsync(details.Id, opts.SystemActorUserId, ct);
             if (moveRes.Success)
@@ -643,6 +652,75 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             appliedProc != null
                 ? "Verified Under Review and moved status to Govt Portal Processing."
                 : "Verified Under Review; next check scheduled.");
+    }
+
+    private async Task<VisaPortalSyncItemResult> HandleNeedsCorrectionAsync(
+        VisaApplicationDetailResponse details,
+        string normCurrentProc,
+        VisaPortalSyncOptions opts,
+        long actorUserId,
+        CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var nextCheck = now.AddMinutes(Math.Clamp(opts.PerVisaCooldownMinutes, 5, 1440));
+        var state = await GetOrCreateMonitoringStateAsync(details.Id, null, ct);
+        var prevGov = state.GovernmentStatus;
+
+        state.GovernmentStatus = "Needs Correction";
+        state.GovernmentStatusSource = SourceLabel;
+        state.LastAttemptAtUtc = now;
+        state.LastSuccessfulCheckAtUtc = now;
+        state.NextCheckAtUtc = nextCheck;
+        state.MonitoringEnabled = true;
+        state.RequiresManualReview = false;
+        state.ConsecutiveFailures = 0;
+        state.LastFailureOutcome = null;
+        state.LastFailureMessage = null;
+
+        if (!string.Equals(prevGov, "Needs Correction", StringComparison.OrdinalIgnoreCase))
+        {
+            _db.VisaStatusHistories.Add(new AiVisaStatusHistory
+            {
+                ServiceType = ServiceTypeVisa,
+                EntityId = details.Id,
+                ApplicantId = null,
+                PreviousStatus = Truncate(prevGov, 64),
+                NewStatus = "Needs Correction",
+                SourceType = SourceBahrainPortal,
+                VerificationStatus = "Verified",
+                VerifiedAtUtc = now,
+                VerifiedByUserId = actorUserId > 0 ? actorUserId : null,
+                CreatedAtUtc = now,
+                Remarks = "Bahrain eVisa portal reports application was sent back by NPRA for correction."
+            });
+        }
+
+        string? appliedProc = normCurrentProc == "needs correction" ? "Needs Correction" : null;
+        if (normCurrentProc != "needs correction")
+        {
+            var note = "The application has been sent back by NPRA for correction on evisa.gov.bh.";
+            var res = await _salesClient.MarkVisaNeedsCorrectionAsync(details.Id, note, actorUserId > 0 ? actorUserId : opts.SystemActorUserId, ct);
+            if (res.Success)
+            {
+                appliedProc = "Needs Correction";
+                var customerName = !string.IsNullOrWhiteSpace(details.HeadName) ? details.HeadName : details.Agent;
+                try { await _viewHistoryService.RecordActionAsync(actorUserId, ServiceTypeVisa, details.Id, "Needs Correction", details.DocumentNumber, customerName, "needs correction", ct); } catch { }
+            }
+            else
+            {
+                state.RequiresManualReview = true;
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+
+        return new VisaPortalSyncItemResult(
+            details.Id,
+            details.DocumentNumber,
+            "Success",
+            "Needs Correction",
+            appliedProc,
+            "Bahrain eVisa portal reported application sent back by NPRA for correction; status set to Needs Correction and monitoring remains active.");
     }
 
     private async Task RecordManualReviewAsync(
@@ -705,7 +783,7 @@ public sealed partial class VisaPortalSyncService : IVisaPortalSyncService
             state.ConsecutiveFailures = 0;
             state.LastFailureOutcome = null;
             state.LastFailureMessage = null;
-            state.RequiresManualReview = resp.GovernmentStatus is not ("Approved" or "Rejected" or "Under Review" or "Under Processing" or "Submitted / Pending");
+            state.RequiresManualReview = resp.GovernmentStatus is not ("Approved" or "Rejected" or "Under Review" or "Under Processing" or "Submitted / Pending" or "Needs Correction");
             state.MonitoringEnabled = resp.GovernmentStatus is not ("Approved" or "Rejected");
             state.NextCheckAtUtc = state.MonitoringEnabled ? now.AddMinutes(Math.Clamp(opts.PerVisaCooldownMinutes, 5, 1440)) : null;
 
