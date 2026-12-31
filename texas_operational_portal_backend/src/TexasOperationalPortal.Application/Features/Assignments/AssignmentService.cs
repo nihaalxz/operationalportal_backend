@@ -19,15 +19,18 @@ public sealed class AssignmentService : IAssignmentService
     private readonly IOperationalDbContext _db;
     private readonly IAssignmentCacheService _cacheService;
     private readonly ILogger<AssignmentService> _logger;
+    private readonly ISalesOperationsClient? _salesClient;
 
     public AssignmentService(
         IOperationalDbContext db,
         IAssignmentCacheService cacheService,
-        ILogger<AssignmentService> logger)
+        ILogger<AssignmentService> logger,
+        ISalesOperationsClient? salesClient = null)
     {
         _db = db;
         _cacheService = cacheService;
         _logger = logger;
+        _salesClient = salesClient;
     }
 
     public async Task<OperationalAssignmentResponse> ClaimOperationAsync(
@@ -57,89 +60,127 @@ public sealed class AssignmentService : IAssignmentService
             .FirstOrDefault();
         var maxLimit = limitConfig?.MaxActiveLimit ?? 3;
 
-        // Combined single query for active assignments for this entity OR for this operator (SARGable)
+        // If this is a Group Visa, also resolve all pending unassigned siblings in the same group
+        var (visaGroupId, targets) = await ResolveGroupVisaTargetsAsync(
+            entityTypeUpper, request.EntityId, request.EntityDocumentNumber, ct);
+        var targetIds = targets.Select(t => t.EntityId).Distinct().ToList();
+
+        // Combined single query for active assignments for target entities OR for this operator (SARGable)
         var activeAssignments = await _db.OperationalAssignments
             .AsNoTracking()
-            .Where(a => a.Status == "Assigned" && (a.AssignedToUserId == userId || (a.EntityId == request.EntityId && (a.EntityType == request.EntityType || a.EntityType == entityTypeUpper))))
+            .Where(a => a.Status == "Assigned" && (a.AssignedToUserId == userId || (targetIds.Contains(a.EntityId) && (a.EntityType == request.EntityType || a.EntityType == entityTypeUpper))))
             .Select(a => new { a.Id, a.EntityType, a.EntityId, a.EntityDocumentNumber, a.AssignedToUserId, a.AssignedAt, a.Status, a.Remarks })
             .ToListAsync(ct);
 
-        var existingActive = activeAssignments.FirstOrDefault(a => 
-            a.EntityId == request.EntityId && 
+        var existingPrimary = activeAssignments.FirstOrDefault(a =>
+            a.EntityId == request.EntityId &&
             a.EntityType.Equals(request.EntityType, StringComparison.OrdinalIgnoreCase));
 
-        if (existingActive != null)
+        if (existingPrimary != null && existingPrimary.AssignedToUserId != userId)
         {
-            if (existingActive.AssignedToUserId == userId)
-            {
-                return MapToResponse(
-                    new OperationalAssignment
-                    {
-                        Id = existingActive.Id,
-                        EntityType = existingActive.EntityType,
-                        EntityId = existingActive.EntityId,
-                        EntityDocumentNumber = existingActive.EntityDocumentNumber,
-                        AssignedToUserId = existingActive.AssignedToUserId,
-                        AssignedAt = existingActive.AssignedAt,
-                        Status = existingActive.Status,
-                        LastModifiedByUserId = userId,
-                        LastModifiedAt = existingActive.AssignedAt,
-                        Remarks = existingActive.Remarks
-                    },
-                    user.Name, null, user.Name);
-            }
             throw new AssignmentConflictException("This operation has already been assigned to another operator.");
         }
 
-        var currentActiveCount = activeAssignments.Count(a => 
-            a.AssignedToUserId == userId && 
+        var currentActiveCount = activeAssignments.Count(a =>
+            a.AssignedToUserId == userId &&
             a.EntityType.Equals(request.EntityType, StringComparison.OrdinalIgnoreCase));
 
-        if (currentActiveCount >= maxLimit)
+        if (existingPrimary == null && currentActiveCount >= maxLimit)
         {
             throw new AssignmentConflictException(
                 $"Workload limit reached: You currently have {currentActiveCount} active {request.EntityType} applications in progress (limit: {maxLimit}). Please complete an active application before starting a new one.");
         }
 
-        // Single batch creation of Assignment + History in 1 atomic SaveChangesAsync call
-        var assignment = new OperationalAssignment
-        {
-            EntityType = request.EntityType,
-            EntityId = request.EntityId,
-            EntityDocumentNumber = request.EntityDocumentNumber,
-            AssignedToUserId = userId,
-            AssignedAt = DateTime.UtcNow,
-            Status = "Assigned",
-            LastModifiedByUserId = userId,
-            LastModifiedAt = DateTime.UtcNow,
-            Remarks = request.Remarks
-        };
+        var activeByEntityId = activeAssignments
+            .Where(a => a.EntityType.Equals(request.EntityType, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(a => a.EntityId)
+            .ToDictionary(g => g.Key, g => g.First());
 
-        var history = new OperationalAssignmentHistory
-        {
-            Assignment = assignment,
-            Action = "Claimed",
-            PerformedByUserId = userId,
-            PerformedAt = DateTime.UtcNow,
-            NewAssignedUserId = userId,
-            Reason = request.Remarks ?? "Operation claimed by operator."
-        };
+        var isGroupClaim = !string.IsNullOrWhiteSpace(visaGroupId) && targets.Count > 1;
+        var nowUtc = DateTime.UtcNow;
+        var newAssignments = new List<OperationalAssignment>();
 
-        _db.OperationalAssignments.Add(assignment);
-        _db.OperationalAssignmentHistories.Add(history);
-
-        try
+        foreach (var target in targets)
         {
-            await _db.SaveChangesAsync(ct);
+            if (activeByEntityId.ContainsKey(target.EntityId))
+            {
+                // Already assigned (primary to userId, or sibling already claimed by an operator)
+                continue;
+            }
+
+            var claimRemarks = isGroupClaim
+                ? (request.Remarks ?? $"Claimed as part of Group Visa ({targets.Count} applications).")
+                : request.Remarks;
+
+            var assignment = new OperationalAssignment
+            {
+                EntityType = request.EntityType,
+                EntityId = target.EntityId,
+                EntityDocumentNumber = target.DocumentNumber ?? (target.EntityId == request.EntityId ? request.EntityDocumentNumber : null),
+                AssignedToUserId = userId,
+                AssignedAt = nowUtc,
+                Status = "Assigned",
+                LastModifiedByUserId = userId,
+                LastModifiedAt = nowUtc,
+                Remarks = claimRemarks
+            };
+
+            var historyReason = isGroupClaim
+                ? (request.Remarks ?? $"Operation claimed as part of Group Visa ({targets.Count} applications) via {request.EntityDocumentNumber ?? $"#{request.EntityId}"}.")
+                : (request.Remarks ?? "Operation claimed by operator.");
+
+            var history = new OperationalAssignmentHistory
+            {
+                Assignment = assignment,
+                Action = "Claimed",
+                PerformedByUserId = userId,
+                PerformedAt = nowUtc,
+                NewAssignedUserId = userId,
+                Reason = historyReason
+            };
+
+            _db.OperationalAssignments.Add(assignment);
+            _db.OperationalAssignmentHistories.Add(history);
+            newAssignments.Add(assignment);
         }
-        catch (DbUpdateException ex)
+
+        if (newAssignments.Count > 0)
         {
-            throw new AssignmentConflictException("This operation has already been assigned to another operator.", ex);
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex)
+            {
+                throw new AssignmentConflictException("This operation has already been assigned to another operator.", ex);
+            }
+
+            await InvalidateCacheAsync(userId);
         }
 
-        await InvalidateCacheAsync(userId);
+        var primaryAssignment = newAssignments.FirstOrDefault(a => a.EntityId == request.EntityId);
+        if (primaryAssignment == null && existingPrimary != null)
+        {
+            primaryAssignment = new OperationalAssignment
+            {
+                Id = existingPrimary.Id,
+                EntityType = existingPrimary.EntityType,
+                EntityId = existingPrimary.EntityId,
+                EntityDocumentNumber = existingPrimary.EntityDocumentNumber,
+                AssignedToUserId = existingPrimary.AssignedToUserId,
+                AssignedAt = existingPrimary.AssignedAt,
+                Status = existingPrimary.Status,
+                LastModifiedByUserId = userId,
+                LastModifiedAt = existingPrimary.AssignedAt,
+                Remarks = existingPrimary.Remarks
+            };
+        }
 
-        return MapToResponse(assignment, user.Name, null, user.Name);
+        var groupResponses = newAssignments.Count > 1
+            ? newAssignments.Select(a => MapToResponse(a, user.Name, null, user.Name)).ToList()
+            : null;
+
+        return MapToResponse(primaryAssignment!, user.Name, null, user.Name, groupResponses);
     }
 
     public async Task<OperationalAssignmentResponse> ReleaseOperationAsync(
@@ -299,7 +340,8 @@ public sealed class AssignmentService : IAssignmentService
                 a.LastModifiedByUserId,
                 a.LastModifiedByUser != null ? a.LastModifiedByUser.Name : userName,
                 a.LastModifiedAt,
-                a.Remarks
+                a.Remarks,
+                null
             ))
             .ToListAsync(ct);
 
@@ -380,7 +422,8 @@ public sealed class AssignmentService : IAssignmentService
             a.LastModifiedByUserId,
             a.LastModifiedByUser != null ? a.LastModifiedByUser.Name : "Unknown",
             a.LastModifiedAt,
-            a.Remarks
+            a.Remarks,
+            null
         ));
     }
 
@@ -440,11 +483,60 @@ public sealed class AssignmentService : IAssignmentService
         )).ToList();
     }
 
+    private async Task<(string? VisaGroupId, List<(long EntityId, string? DocumentNumber)> Targets)> ResolveGroupVisaTargetsAsync(
+        string entityTypeUpper,
+        long clickedEntityId,
+        string? clickedDocNo,
+        CancellationToken ct)
+    {
+        var fallback = ( (string?)null, new List<(long EntityId, string? DocumentNumber)> { (clickedEntityId, clickedDocNo) } );
+        if (entityTypeUpper != "VISA" || _salesClient == null || clickedEntityId <= 0)
+        {
+            return fallback;
+        }
+
+        try
+        {
+            var details = await _salesClient.GetVisaApplicationDetailsAsync(clickedEntityId, ct);
+            if (details == null || string.IsNullOrWhiteSpace(details.VisaGroupId) || details.GroupSiblings.Count <= 1)
+            {
+                return ((string?)null, new List<(long, string?)> { (clickedEntityId, clickedDocNo ?? details?.DocumentNumber) });
+            }
+
+            var targets = new List<(long EntityId, string? DocumentNumber)>
+            {
+                (clickedEntityId, clickedDocNo ?? details.DocumentNumber)
+            };
+
+            foreach (var sibling in details.GroupSiblings)
+            {
+                if (sibling.Id == clickedEntityId) continue;
+
+                var procNorm = (sibling.ProcessingStatus ?? string.Empty)
+                    .Trim()
+                    .ToLowerInvariant()
+                    .Replace("_", " ");
+                if (procNorm is "" or "pending" or "documents resubmitted")
+                {
+                    targets.Add((sibling.Id, sibling.DocumentNumber));
+                }
+            }
+
+            return (details.VisaGroupId, targets);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not resolve group visa siblings for Visa #{EntityId}; claiming clicked visa only.", clickedEntityId);
+            return fallback;
+        }
+    }
+
     private static OperationalAssignmentResponse MapToResponse(
         OperationalAssignment assignment,
         string assignedToUserName,
         string? completedByUserName,
-        string lastModifiedByUserName)
+        string lastModifiedByUserName,
+        IReadOnlyList<OperationalAssignmentResponse>? groupClaimedAssignments = null)
     {
         return new OperationalAssignmentResponse(
             assignment.Id,
@@ -461,7 +553,8 @@ public sealed class AssignmentService : IAssignmentService
             assignment.LastModifiedByUserId,
             lastModifiedByUserName,
             assignment.LastModifiedAt,
-            assignment.Remarks
+            assignment.Remarks,
+            groupClaimedAssignments
         );
     }
 
@@ -514,7 +607,8 @@ public sealed class AssignmentService : IAssignmentService
                 a.LastModifiedByUserId,
                 a.LastModifiedByUser != null ? a.LastModifiedByUser.Name : "Unknown",
                 a.LastModifiedAt,
-                a.Remarks
+                a.Remarks,
+                null
             ))
             .ToListAsync(ct);
 
@@ -603,65 +697,95 @@ public sealed class AssignmentService : IAssignmentService
         var performer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == performedByUserId, ct);
         var performerName = performer?.Name ?? "Admin";
         var entityTypeUpper = request.EntityType.Trim().ToUpperInvariant();
+        var (visaGroupId, targets) = await ResolveGroupVisaTargetsAsync(
+            entityTypeUpper, request.EntityId, request.EntityDocumentNumber, ct);
+        var targetIds = targets.Select(t => t.EntityId).Distinct().ToList();
 
-        var existingActive = await _db.OperationalAssignments
-            .FirstOrDefaultAsync(a => a.EntityId == request.EntityId &&
+        var existingAssignments = await _db.OperationalAssignments
+            .Where(a => targetIds.Contains(a.EntityId) &&
                 (a.EntityType.ToUpper() == entityTypeUpper || a.EntityType == request.EntityType) &&
-                a.Status == "Assigned", ct);
+                a.Status == "Assigned")
+            .ToListAsync(ct);
 
-        if (existingActive != null)
+        var existingByEntityId = existingAssignments
+            .GroupBy(a => a.EntityId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var cacheUsers = new HashSet<long> { targetUser.Id, performedByUserId };
+        var isGroupAssign = !string.IsNullOrWhiteSpace(visaGroupId) && targets.Count > 1;
+        var nowUtc = DateTime.UtcNow;
+        var assignedRecords = new List<OperationalAssignment>();
+
+        foreach (var target in targets)
         {
-            var oldUserId = existingActive.AssignedToUserId;
-            existingActive.AssignedToUserId = targetUser.Id;
-            existingActive.LastModifiedByUserId = performedByUserId;
-            existingActive.LastModifiedAt = DateTime.UtcNow;
-            existingActive.Remarks = request.Remarks ?? $"Assigned by Admin ({performerName}) to {targetUser.Name}.";
-
-            var history = new OperationalAssignmentHistory
+            if (existingByEntityId.TryGetValue(target.EntityId, out var existingActive))
             {
-                AssignmentId = existingActive.Id,
-                Action = "ReassignedByAdmin",
-                PerformedByUserId = performedByUserId,
-                PerformedAt = DateTime.UtcNow,
-                OldAssignedUserId = oldUserId,
-                NewAssignedUserId = targetUser.Id,
-                Reason = request.Remarks ?? $"Direct administrative assignment to {targetUser.Name}."
+                // Always reassign the clicked item; skip siblings already actively assigned to an operator
+                if (target.EntityId != request.EntityId)
+                    continue;
+
+                var oldUserId = existingActive.AssignedToUserId;
+                cacheUsers.Add(oldUserId);
+                existingActive.AssignedToUserId = targetUser.Id;
+                existingActive.LastModifiedByUserId = performedByUserId;
+                existingActive.LastModifiedAt = nowUtc;
+                existingActive.Remarks = request.Remarks ?? $"Assigned by Admin ({performerName}) to {targetUser.Name}.";
+
+                _db.OperationalAssignmentHistories.Add(new OperationalAssignmentHistory
+                {
+                    AssignmentId = existingActive.Id,
+                    Action = "ReassignedByAdmin",
+                    PerformedByUserId = performedByUserId,
+                    PerformedAt = nowUtc,
+                    OldAssignedUserId = oldUserId,
+                    NewAssignedUserId = targetUser.Id,
+                    Reason = request.Remarks ?? $"Direct administrative assignment to {targetUser.Name}."
+                });
+
+                assignedRecords.Add(existingActive);
+                continue;
+            }
+
+            var assignment = new OperationalAssignment
+            {
+                EntityType = request.EntityType,
+                EntityId = target.EntityId,
+                EntityDocumentNumber = target.DocumentNumber ?? (target.EntityId == request.EntityId ? request.EntityDocumentNumber : null),
+                AssignedToUserId = targetUser.Id,
+                AssignedAt = nowUtc,
+                Status = "Assigned",
+                LastModifiedByUserId = performedByUserId,
+                LastModifiedAt = nowUtc,
+                Remarks = request.Remarks ?? (isGroupAssign
+                    ? $"Assigned Group Visa ({targets.Count} applications) by Admin ({performerName})."
+                    : $"Assigned by Admin ({performerName}).")
             };
-            _db.OperationalAssignmentHistories.Add(history);
-            await _db.SaveChangesAsync(ct);
-            await InvalidateCacheAsync(oldUserId, targetUser.Id, performedByUserId);
-            return MapToResponse(existingActive, targetUser.Name, null, performerName);
+
+            _db.OperationalAssignments.Add(assignment);
+            _db.OperationalAssignmentHistories.Add(new OperationalAssignmentHistory
+            {
+                Assignment = assignment,
+                Action = "AssignedByAdmin",
+                PerformedByUserId = performedByUserId,
+                PerformedAt = nowUtc,
+                OldAssignedUserId = null,
+                NewAssignedUserId = targetUser.Id,
+                Reason = request.Remarks ?? (isGroupAssign
+                    ? $"Direct administrative assignment of Group Visa ({targets.Count} applications) to {targetUser.Name}."
+                    : $"Direct administrative assignment to {targetUser.Name}.")
+            });
+
+            assignedRecords.Add(assignment);
         }
 
-        var assignment = new OperationalAssignment
-        {
-            EntityType = request.EntityType,
-            EntityId = request.EntityId,
-            EntityDocumentNumber = request.EntityDocumentNumber,
-            AssignedToUserId = targetUser.Id,
-            AssignedAt = DateTime.UtcNow,
-            Status = "Assigned",
-            LastModifiedByUserId = performedByUserId,
-            LastModifiedAt = DateTime.UtcNow,
-            Remarks = request.Remarks ?? $"Assigned by Admin ({performerName})."
-        };
-
-        var newHistory = new OperationalAssignmentHistory
-        {
-            Assignment = assignment,
-            Action = "AssignedByAdmin",
-            PerformedByUserId = performedByUserId,
-            PerformedAt = DateTime.UtcNow,
-            OldAssignedUserId = null,
-            NewAssignedUserId = targetUser.Id,
-            Reason = request.Remarks ?? $"Direct administrative assignment to {targetUser.Name}."
-        };
-
-        _db.OperationalAssignments.Add(assignment);
-        _db.OperationalAssignmentHistories.Add(newHistory);
         await _db.SaveChangesAsync(ct);
-        await InvalidateCacheAsync(targetUser.Id, performedByUserId);
-        return MapToResponse(assignment, targetUser.Name, null, performerName);
+        await InvalidateCacheAsync(cacheUsers.ToArray());
+
+        var primary = assignedRecords.First(a => a.EntityId == request.EntityId);
+        var groupResponses = assignedRecords.Count > 1
+            ? assignedRecords.Select(a => MapToResponse(a, targetUser.Name, null, performerName)).ToList()
+            : null;
+        return MapToResponse(primary, targetUser.Name, null, performerName, groupResponses);
     }
 
     public async Task<IReadOnlyList<WorkloadLimitResponse>> GetWorkloadLimitsAsync(CancellationToken ct)

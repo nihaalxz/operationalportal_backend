@@ -542,7 +542,11 @@ public sealed class VisaAgentQueryService : IVisaAgentQueryService
                 NextCheckAtUtc: AsUtc(mon?.NextCheckAtUtc),
                 CreatedAtUtc: AsUtc(item.CreatedAt),
                 LastFailureOutcome: failureOutcome,
-                LastFailureMessage: failureMessage
+                LastFailureMessage: failureMessage,
+                VisaGroupId: item.VisaGroupId,
+                GroupTotalCount: item.GroupTotalCount,
+                GroupSequence: item.GroupSequence,
+                IsGroupVisa: item.IsGroupVisa || item.ApplicantCount > 1
             ));
         }
 

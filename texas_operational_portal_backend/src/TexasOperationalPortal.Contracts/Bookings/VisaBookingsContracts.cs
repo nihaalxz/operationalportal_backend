@@ -29,6 +29,11 @@ public sealed record VisaApplicationSummaryResponse
     public int ApplicantCount { get; init; }
     public DateTime? CreatedAt { get; init; }
     public string? VisaDocument { get; init; }
+    public string? Narration { get; init; }
+    public string? VisaGroupId { get; init; }
+    public int? GroupTotalCount { get; init; }
+    public int? GroupSequence { get; init; }
+    public bool IsGroupVisa { get; init; }
 }
 
 public sealed record GovtFeeDetailResponse(
@@ -85,9 +90,25 @@ public sealed record VisaApplicationDetailResponse
     public string? LastPortalCheckedByName { get; init; }
     public DateTime? NextPortalCheckAtUtc { get; init; }
     public bool CanLogGovtPortalCheck { get; init; } = true;
+    public string? Narration { get; init; }
+    public string? VisaGroupId { get; init; }
+    public int? GroupTotalCount { get; init; }
+    public int? GroupSequence { get; init; }
+    public bool IsGroupVisa { get; init; }
+    public List<VisaGroupSiblingResponse> GroupSiblings { get; init; } = new();
     public List<VisaApplicantResponse> Applicants { get; init; } = new();
     public List<GovtFeeDetailResponse> GovtFees { get; init; } = new();
 }
+
+public sealed record VisaGroupSiblingResponse(
+    long Id,
+    string DocumentNumber,
+    int? GroupSequence,
+    string? ApplicantName,
+    string? PassportNo,
+    string ProcessingStatus,
+    decimal PayableAmount
+);
 
 public sealed record VisaApplicantResponse(
     long Id,

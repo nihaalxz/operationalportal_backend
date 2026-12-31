@@ -291,7 +291,11 @@ public sealed record SystemTrackedVisaItemDto(
     DateTime? NextCheckAtUtc,
     DateTime? CreatedAtUtc,
     string? LastFailureOutcome = null,
-    string? LastFailureMessage = null
+    string? LastFailureMessage = null,
+    string? VisaGroupId = null,
+    int? GroupTotalCount = null,
+    int? GroupSequence = null,
+    bool IsGroupVisa = false
 );
 
 public sealed record SystemTrackedVisaListResponse(

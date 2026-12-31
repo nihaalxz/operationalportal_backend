@@ -33,7 +33,8 @@ public sealed record OperationalAssignmentResponse(
     long LastModifiedByUserId,
     string LastModifiedByUserName,
     DateTime LastModifiedAt,
-    string? Remarks
+    string? Remarks,
+    System.Collections.Generic.IReadOnlyList<OperationalAssignmentResponse>? GroupClaimedAssignments = null
 );
 
 public sealed record OperationalAssignmentHistoryResponse(
