@@ -45,6 +45,7 @@ public sealed class VisaPortalSyncTests
         }
         public Task<MyAssignmentsSummaryResponse> GetMyAssignmentsAsync(long userId, CancellationToken ct) => throw new NotImplementedException();
         public Task<IReadOnlyList<OperationalAssignmentResponse>> GetAllActiveAssignmentsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<OperationalAssignmentResponse>>(Array.Empty<OperationalAssignmentResponse>());
+        public Task<IReadOnlyList<OperationalAssignmentResponse>> GetAssignmentsWithCompletedAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<OperationalAssignmentResponse>>(Array.Empty<OperationalAssignmentResponse>());
         public Task<IReadOnlyList<OperationalAssignmentHistoryResponse>> GetAssignmentHistoryAsync(long assignmentId, CancellationToken ct) => Task.FromResult<IReadOnlyList<OperationalAssignmentHistoryResponse>>(Array.Empty<OperationalAssignmentHistoryResponse>());
         public Task<IReadOnlyList<OperationalAssignmentResponse>> GetActiveAssignmentsForEntitiesAsync(string entityType, IEnumerable<long> entityIds, CancellationToken ct) => Task.FromResult<IReadOnlyList<OperationalAssignmentResponse>>(Array.Empty<OperationalAssignmentResponse>());
         public Task<IReadOnlyList<OperationalAssignmentResponse>> GetCompletedAssignmentsAsync(long userId, CancellationToken ct) => Task.FromResult<IReadOnlyList<OperationalAssignmentResponse>>(Array.Empty<OperationalAssignmentResponse>());

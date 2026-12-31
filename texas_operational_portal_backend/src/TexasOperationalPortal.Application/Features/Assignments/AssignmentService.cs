@@ -321,27 +321,10 @@ public sealed class AssignmentService : IAssignmentService
 
         var sw = Stopwatch.StartNew();
 
-        var assignments = await _db.OperationalAssignments
-            .AsNoTracking()
-            .Where(a => a.Status == "Assigned")
-            .OrderByDescending(a => a.AssignedAt)
-            .Select(a => new OperationalAssignmentResponse(
-                a.Id,
-                a.EntityType,
-                a.EntityId,
-                a.EntityDocumentNumber,
-                a.AssignedToUserId,
-                a.AssignedToUser != null ? a.AssignedToUser.Name : "Unknown",
-                a.AssignedAt,
-                a.CompletedByUserId,
-                a.CompletedByUser != null ? a.CompletedByUser.Name : null,
-                a.CompletedAt,
-                a.Status,
-                a.LastModifiedByUserId,
-                a.LastModifiedByUser != null ? a.LastModifiedByUser.Name : "Unknown",
-                a.LastModifiedAt,
-                a.Remarks
-            ))
+        var assignments = await ProjectAssignments(_db.OperationalAssignments
+                .AsNoTracking()
+                .Where(a => a.Status == "Assigned")
+                .OrderByDescending(a => a.AssignedAt))
             .ToListAsync(ct);
 
         sw.Stop();
@@ -349,6 +332,56 @@ public sealed class AssignmentService : IAssignmentService
 
         await _cacheService.SetActiveAssignmentsAsync(assignments);
         return assignments;
+    }
+
+    public async Task<IReadOnlyList<OperationalAssignmentResponse>> GetAssignmentsWithCompletedAsync(CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+
+        var raw = await ProjectAssignments(_db.OperationalAssignments
+                .AsNoTracking()
+                .Where(a => a.Status == "Assigned" || a.Status == "Completed")
+                .OrderBy(a => a.Status == "Assigned" ? 0 : 1)
+                .ThenByDescending(a => a.AssignedAt)
+                .ThenByDescending(a => a.Id))
+            .ToListAsync(ct);
+
+        var latestByEntity = new List<OperationalAssignmentResponse>(raw.Count);
+        var seen = new HashSet<(string EntityType, long EntityId)>();
+        foreach (var item in raw)
+        {
+            var key = ((item.EntityType ?? string.Empty).Trim().ToUpperInvariant(), item.EntityId);
+            if (seen.Add(key))
+            {
+                latestByEntity.Add(item);
+            }
+        }
+
+        sw.Stop();
+        _logger.LogInformation("Query database for active and completed assignments took {DurationMs}ms.", sw.ElapsedMilliseconds);
+
+        return latestByEntity;
+    }
+
+    private static IQueryable<OperationalAssignmentResponse> ProjectAssignments(IQueryable<OperationalAssignment> query)
+    {
+        return query.Select(a => new OperationalAssignmentResponse(
+            a.Id,
+            a.EntityType,
+            a.EntityId,
+            a.EntityDocumentNumber,
+            a.AssignedToUserId,
+            a.AssignedToUser != null ? a.AssignedToUser.Name : "Unknown",
+            a.AssignedAt,
+            a.CompletedByUserId,
+            a.CompletedByUser != null ? a.CompletedByUser.Name : null,
+            a.CompletedAt,
+            a.Status,
+            a.LastModifiedByUserId,
+            a.LastModifiedByUser != null ? a.LastModifiedByUser.Name : "Unknown",
+            a.LastModifiedAt,
+            a.Remarks
+        ));
     }
 
     public async Task<IReadOnlyList<OperationalAssignmentHistoryResponse>> GetAssignmentHistoryAsync(long assignmentId, CancellationToken ct)

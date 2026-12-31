@@ -212,4 +212,88 @@ public class AssignmentServiceTests
             await service.ClaimOperationAsync(request, 1, default);
         });
     }
+
+    [Fact]
+    public async Task GetAssignmentsWithCompletedAsync_ReturnsActiveAndCompleted_PreferringActive_ExcludingReleased()
+    {
+        using var db = CreateDbContext(Guid.NewGuid().ToString());
+        var opSandra = new OperationalUser { Id = 5, Name = "SANDRA RAJ", Email = "sandra@texas.com", PasswordHash = "h", UserType = UserType.Operations };
+        var opShamjad = new OperationalUser { Id = 8, Name = "SHAMJAD", Email = "shamjad@texas.com", PasswordHash = "h", UserType = UserType.Operations };
+        db.Users.AddRange(opSandra, opShamjad);
+
+        db.OperationalAssignments.AddRange(
+            new OperationalAssignment
+            {
+                Id = 1,
+                EntityType = "VISA",
+                EntityId = 11758,
+                EntityDocumentNumber = "TXSVISA008922",
+                AssignedToUserId = 5,
+                AssignedAt = DateTime.UtcNow.AddDays(-2),
+                CompletedByUserId = 5,
+                CompletedAt = DateTime.UtcNow.AddDays(-1),
+                Status = "Completed",
+                LastModifiedByUserId = 5,
+                LastModifiedAt = DateTime.UtcNow.AddDays(-1)
+            },
+            new OperationalAssignment
+            {
+                Id = 2,
+                EntityType = "VISA",
+                EntityId = 20001,
+                EntityDocumentNumber = "TXSVISA200001",
+                AssignedToUserId = 5,
+                AssignedAt = DateTime.UtcNow.AddHours(-5),
+                Status = "Released",
+                LastModifiedByUserId = 5,
+                LastModifiedAt = DateTime.UtcNow.AddHours(-4)
+            },
+            new OperationalAssignment
+            {
+                Id = 3,
+                EntityType = "Visa",
+                EntityId = 32636,
+                EntityDocumentNumber = "TXSVISA596072",
+                AssignedToUserId = 5,
+                AssignedAt = DateTime.UtcNow.AddHours(-3),
+                CompletedByUserId = 5,
+                CompletedAt = DateTime.UtcNow.AddHours(-2),
+                Status = "Completed",
+                LastModifiedByUserId = 5,
+                LastModifiedAt = DateTime.UtcNow.AddHours(-2)
+            },
+            new OperationalAssignment
+            {
+                Id = 4,
+                EntityType = "Visa",
+                EntityId = 32636,
+                EntityDocumentNumber = "TXSVISA596072",
+                AssignedToUserId = 8,
+                AssignedAt = DateTime.UtcNow.AddHours(-1),
+                Status = "Assigned",
+                LastModifiedByUserId = 8,
+                LastModifiedAt = DateTime.UtcNow.AddHours(-1)
+            }
+        );
+        await db.SaveChangesAsync();
+
+        var service = new AssignmentService(db, new DummyAssignmentCacheService(), new DummyLogger<AssignmentService>());
+
+        var activeOnly = await service.GetAllActiveAssignmentsAsync(CancellationToken.None);
+        var withCompleted = await service.GetAssignmentsWithCompletedAsync(CancellationToken.None);
+
+        Assert.Single(activeOnly);
+        Assert.Equal(32636, activeOnly[0].EntityId);
+
+        Assert.Equal(2, withCompleted.Count);
+        var completedVisa = Assert.Single(withCompleted, a => a.EntityId == 11758);
+        Assert.Equal("SANDRA RAJ", completedVisa.AssignedToUserName);
+        Assert.Equal("Completed", completedVisa.Status);
+
+        var activeOverridesCompleted = Assert.Single(withCompleted, a => a.EntityId == 32636);
+        Assert.Equal("SHAMJAD", activeOverridesCompleted.AssignedToUserName);
+        Assert.Equal("Assigned", activeOverridesCompleted.Status);
+
+        Assert.DoesNotContain(withCompleted, a => a.EntityId == 20001);
+    }
 }

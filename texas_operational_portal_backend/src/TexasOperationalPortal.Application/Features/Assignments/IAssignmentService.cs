@@ -25,6 +25,9 @@ public interface IAssignmentService
     Task<IReadOnlyList<OperationalAssignmentResponse>> GetAllActiveAssignmentsAsync(
         CancellationToken ct);
 
+    Task<IReadOnlyList<OperationalAssignmentResponse>> GetAssignmentsWithCompletedAsync(
+        CancellationToken ct);
+
     Task<IReadOnlyList<OperationalAssignmentHistoryResponse>> GetAssignmentHistoryAsync(
         long assignmentId, CancellationToken ct);
 

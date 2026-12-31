@@ -124,9 +124,13 @@ public sealed class AssignmentsController : ControllerBase
     [HttpGet]
     [Authorize(Policy = "CanViewVisas")] // Admin or Master Accountant or Staff with permission
     [ProducesResponseType(typeof(IReadOnlyList<OperationalAssignmentResponse>), 200)]
-    public async Task<IActionResult> GetAllActiveAssignments(CancellationToken ct)
+    public async Task<IActionResult> GetAllActiveAssignments(
+        [FromQuery] bool includeCompleted = false,
+        CancellationToken ct = default)
     {
-        var result = await _assignmentService.GetAllActiveAssignmentsAsync(ct);
+        var result = includeCompleted
+            ? await _assignmentService.GetAssignmentsWithCompletedAsync(ct)
+            : await _assignmentService.GetAllActiveAssignmentsAsync(ct);
         return Ok(result);
     }
 
