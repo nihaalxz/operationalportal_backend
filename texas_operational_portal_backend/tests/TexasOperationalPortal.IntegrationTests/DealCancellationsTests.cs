@@ -508,4 +508,73 @@ public class DealCancellationsTests : IClassFixture<OperationalApiTestFactory>, 
         Assert.NotNull(searched);
         Assert.Single(searched!.Items, i => i.EntityId == 801 && i.SalesmanName == "Rashed Salesman");
     }
+
+    [Fact]
+    public async Task GetInternalList_RequiresSyncKey_AndFiltersByBahrainReviewedDate()
+    {
+        var reviewedTodayUtc = new DateTime(2027, 1, 2, 11, 0, 0, DateTimeKind.Utc);
+        var reviewedEarlierUtc = new DateTime(2026, 12, 31, 11, 0, 0, DateTimeKind.Utc);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OperationalDbContext>();
+            db.DealCancellationRequests.AddRange(
+                new DealCancellationRequest
+                {
+                    ServiceType = "Visa",
+                    EntityId = 901,
+                    DocumentNumber = "TXSVISA-0901",
+                    ClientType = "customer",
+                    HeadId = 20,
+                    RecipientName = "Approved Today Client",
+                    SalesmanName = "Sales A",
+                    PayableAmount = 50m,
+                    ApprovedSupplierCost = 10m,
+                    RecreditAmount = 40m,
+                    Status = "Approved",
+                    RequestedByUserId = 1,
+                    RequestedByName = "Operator One",
+                    RequestedAt = reviewedEarlierUtc,
+                    ReviewedByUserId = 2,
+                    ReviewedByName = "Admin",
+                    ReviewedAt = reviewedTodayUtc
+                },
+                new DealCancellationRequest
+                {
+                    ServiceType = "Visa",
+                    EntityId = 902,
+                    DocumentNumber = "TXSVISA-0902",
+                    ClientType = "customer",
+                    HeadId = 21,
+                    RecipientName = "Approved Earlier Client",
+                    SalesmanName = "Sales B",
+                    PayableAmount = 30m,
+                    ApprovedSupplierCost = 0m,
+                    RecreditAmount = 30m,
+                    Status = "Approved",
+                    RequestedByUserId = 1,
+                    RequestedByName = "Operator One",
+                    RequestedAt = reviewedEarlierUtc,
+                    ReviewedByUserId = 2,
+                    ReviewedByName = "Admin",
+                    ReviewedAt = reviewedEarlierUtc
+                });
+            await db.SaveChangesAsync();
+        }
+
+        _client.DefaultRequestHeaders.Authorization = null;
+        _client.DefaultRequestHeaders.Remove("X-SYNC-KEY");
+
+        var unauthRes = await _client.GetAsync("/api/deal-cancellations/internal?status=Approved");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthRes.StatusCode);
+
+        _client.DefaultRequestHeaders.Add("X-SYNC-KEY", "730f173df8e40c2284961c1b7e1333610f4158e2a2954fc3c2cfd908b43ffb5b");
+        var filteredRes = await _client.GetAsync("/api/deal-cancellations/internal?status=Approved&serviceType=Visa&startDate=2027-01-02&endDate=2027-01-02&pageSize=250");
+        Assert.Equal(HttpStatusCode.OK, filteredRes.StatusCode);
+
+        var body = await filteredRes.Content.ReadFromJsonAsync<DealCancellationListResponse>();
+        Assert.NotNull(body);
+        Assert.Single(body!.Items, i => i.DocumentNumber == "TXSVISA-0901");
+        Assert.DoesNotContain(body.Items, i => i.DocumentNumber == "TXSVISA-0902");
+    }
 }

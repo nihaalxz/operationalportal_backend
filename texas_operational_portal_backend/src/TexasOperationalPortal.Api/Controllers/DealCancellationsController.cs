@@ -1,15 +1,19 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasOperationalPortal.Application.Common.Interfaces;
 using TexasOperationalPortal.Application.Features.Assignments;
 using TexasOperationalPortal.Contracts.Bookings;
+using TexasOperationalPortal.Domain.Common;
 using TexasOperationalPortal.Domain.Entities;
 
 namespace TexasOperationalPortal.Api.Controllers;
@@ -23,15 +27,30 @@ public sealed class DealCancellationsController : ControllerBase
     private readonly IOperationalDbContext _db;
     private readonly ISalesOperationsClient _salesClient;
     private readonly IAssignmentService _assignmentService;
+    private readonly IConfiguration? _config;
 
     public DealCancellationsController(
         IOperationalDbContext db,
         ISalesOperationsClient salesClient,
-        IAssignmentService assignmentService)
+        IAssignmentService assignmentService,
+        IConfiguration? config = null)
     {
         _db = db;
         _salesClient = salesClient;
         _assignmentService = assignmentService;
+        _config = config;
+    }
+
+    private bool IsAuthorizedSyncKey()
+    {
+        if (!Request.Headers.TryGetValue("X-SYNC-KEY", out var syncKeyHeader) || string.IsNullOrWhiteSpace(syncKeyHeader))
+            return false;
+
+        var expectedKey = _config?["StaffSync:SyncKey"] ?? "730f173df8e40c2284961c1b7e1333610f4158e2a2954fc3c2cfd908b43ffb5b";
+        var providedBytes = Encoding.UTF8.GetBytes(syncKeyHeader.ToString());
+        var expectedBytes = Encoding.UTF8.GetBytes(expectedKey);
+        return providedBytes.Length == expectedBytes.Length
+            && CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
     }
 
     [HttpPost]
@@ -196,6 +215,8 @@ public sealed class DealCancellationsController : ControllerBase
         [FromQuery] string? status = "Pending",
         [FromQuery] string? serviceType = null,
         [FromQuery] string? search = null,
+        [FromQuery] DateTime? startDate = null,
+        [FromQuery] DateTime? endDate = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         CancellationToken ct = default)
@@ -205,36 +226,111 @@ public sealed class DealCancellationsController : ControllerBase
             return BadRequest(new { message = "Invalid paging parameters." });
         }
 
+        var response = await BuildListResponseAsync(status, serviceType, search, startDate, endDate, page, pageSize, ct);
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// Internal read endpoint used by Accounts Portal (X-SYNC-KEY) to include Operations Visa deal cancellations
+    /// in /pending-approvals history and read-only views.
+    /// </summary>
+    [HttpGet("internal")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(DealCancellationListResponse), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> GetInternalList(
+        [FromQuery] string? status = "Pending",
+        [FromQuery] string? serviceType = "Visa",
+        [FromQuery] string? search = null,
+        [FromQuery] DateTime? startDate = null,
+        [FromQuery] DateTime? endDate = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 250,
+        CancellationToken ct = default)
+    {
+        if (!IsAuthorizedSyncKey())
+        {
+            return Unauthorized(new { message = "Missing or invalid X-SYNC-KEY header." });
+        }
+
+        if (page < 1 || pageSize is < 1 or > 500)
+        {
+            return BadRequest(new { message = "Invalid paging parameters." });
+        }
+
+        var response = await BuildListResponseAsync(status, serviceType, search, startDate, endDate, page, pageSize, ct);
+        return Ok(response);
+    }
+
+    private async Task<DealCancellationListResponse> BuildListResponseAsync(
+        string? status,
+        string? serviceType,
+        string? search,
+        DateTime? startDate,
+        DateTime? endDate,
+        int page,
+        int pageSize,
+        CancellationToken ct)
+    {
         var allBase = _db.DealCancellationRequests.AsNoTracking();
 
-        var pendingCount = await allBase.CountAsync(r => r.Status == "Pending", ct);
-        var pendingTotalAmount = await allBase
+        var canonicalType = !string.IsNullOrWhiteSpace(serviceType) && !string.Equals(serviceType, "All", StringComparison.OrdinalIgnoreCase)
+            ? NormalizeServiceType(serviceType)
+            : null;
+        if (!string.IsNullOrWhiteSpace(serviceType) &&
+            !string.Equals(serviceType, "All", StringComparison.OrdinalIgnoreCase) &&
+            canonicalType == null)
+        {
+            return new DealCancellationListResponse(
+                Items: Array.Empty<DealCancellationResponse>(),
+                TotalCount: 0,
+                Page: page,
+                PageSize: pageSize,
+                Summary: new DealCancellationSummaryCounts(0, 0m, 0, 0));
+        }
+
+        var summaryBase = canonicalType != null
+            ? allBase.Where(r => r.ServiceType == canonicalType)
+            : allBase;
+
+        var pendingCount = await summaryBase.CountAsync(r => r.Status == "Pending", ct);
+        var pendingTotalAmount = await summaryBase
             .Where(r => r.Status == "Pending")
             .SumAsync(r => (decimal?)r.RecreditAmount, ct) ?? 0m;
-        var approvedCount = await allBase.CountAsync(r => r.Status == "Approved", ct);
-        var rejectedCount = await allBase.CountAsync(r => r.Status == "Rejected", ct);
+        var approvedCount = await summaryBase.CountAsync(r => r.Status == "Approved", ct);
+        var rejectedCount = await summaryBase.CountAsync(r => r.Status == "Rejected", ct);
 
-        var query = allBase;
-
-        if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "All", StringComparison.OrdinalIgnoreCase))
+        var query = summaryBase;
+        var normStatus = status?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(normStatus) && normStatus != "all")
         {
-            var normStatus = status.Trim().ToLowerInvariant() switch
+            var matchedStatus = normStatus switch
             {
                 "pending" => "Pending",
                 "approved" => "Approved",
                 "rejected" => "Rejected",
-                _ => status.Trim()
+                _ => status!.Trim()
             };
-            query = query.Where(r => r.Status == normStatus);
+            query = query.Where(r => r.Status == matchedStatus);
         }
 
-        if (!string.IsNullOrWhiteSpace(serviceType) && !string.Equals(serviceType, "All", StringComparison.OrdinalIgnoreCase))
+        var (startUtc, endUtc) = BahrainTime.GetUtcRange(startDate, endDate);
+        if (startUtc.HasValue)
         {
-            var canonicalType = NormalizeServiceType(serviceType);
-            if (canonicalType != null)
-            {
-                query = query.Where(r => r.ServiceType == canonicalType);
-            }
+            query = normStatus is "approved" or "rejected"
+                ? query.Where(r => (r.ReviewedAt ?? r.RequestedAt) >= startUtc.Value)
+                : normStatus == "all"
+                    ? query.Where(r => (r.Status == "Pending" ? r.RequestedAt : (r.ReviewedAt ?? r.RequestedAt)) >= startUtc.Value)
+                    : query.Where(r => r.RequestedAt >= startUtc.Value);
+        }
+
+        if (endUtc.HasValue)
+        {
+            query = normStatus is "approved" or "rejected"
+                ? query.Where(r => (r.ReviewedAt ?? r.RequestedAt) <= endUtc.Value)
+                : normStatus == "all"
+                    ? query.Where(r => (r.Status == "Pending" ? r.RequestedAt : (r.ReviewedAt ?? r.RequestedAt)) <= endUtc.Value)
+                    : query.Where(r => r.RequestedAt <= endUtc.Value);
         }
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -249,16 +345,21 @@ public sealed class DealCancellationsController : ControllerBase
         }
 
         var totalCount = await query.CountAsync(ct);
-        var items = await query
-            .OrderByDescending(r => r.Status == "Pending")
-            .ThenByDescending(r => r.RequestedAt)
+
+        var orderedQuery = normStatus is "approved" or "rejected"
+            ? query.OrderByDescending(r => r.ReviewedAt ?? r.RequestedAt).ThenByDescending(r => r.Id)
+            : query.OrderByDescending(r => r.Status == "Pending")
+                   .ThenByDescending(r => r.Status == "Pending" ? r.RequestedAt : (r.ReviewedAt ?? r.RequestedAt))
+                   .ThenByDescending(r => r.Id);
+
+        var items = await orderedQuery
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(ct);
 
         await PopulateMissingSalesmanNamesAsync(items, ct);
 
-        var response = new DealCancellationListResponse(
+        return new DealCancellationListResponse(
             Items: items.Select(MapToResponse).ToList(),
             TotalCount: totalCount,
             Page: page,
@@ -269,8 +370,6 @@ public sealed class DealCancellationsController : ControllerBase
                 ApprovedCount: approvedCount,
                 RejectedCount: rejectedCount)
         );
-
-        return Ok(response);
     }
 
     [HttpGet("pending-count")]
